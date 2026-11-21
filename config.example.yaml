@@ -1,0 +1,13 @@
+default: deepseek
+providers:
+  - name: deepseek
+    protocol: deepseek
+    model: deepseek-chat
+    base_url: https://api.deepseek.com
+    api_key: ${DEEPSEEK_API_KEY}
+    thinking: true
+  - name: openai
+    protocol: openai
+    model: gpt-5-mini
+    base_url: https://api.openai.com/v1
+    api_key: ${OPENAI_API_KEY}
