@@ -188,8 +188,9 @@
    - `event.key == "enter"`：`event.prevent_default(); event.stop()`；内容 `strip()` 后非空时 `post_message(Submitted(self.text))` 并 `self.clear()`
    - `event.key == "alt+enter"`：`prevent_default`、`stop`，`self.insert("\n")`
    - 其他按键交给父类处理
-3. 如果当前 textual 版本的 TextArea 不支持 `placeholder` 参数：改为在 PromptInput 外层放一个 Label，内容为空时显示、不为空时隐藏，并在提交说明中记录这一点
-4. 测试（最小测试 App，用 Pilot）：输入 `hi` 后按 enter，App 收到一次 Submitted("hi")，输入框已清空；输入 `a`、alt+enter、`b`、alt+enter、`c` 后按 enter，收到 `"a\nb\nc"`；只输入空格就按 enter，不发送 Submitted；空输入框时 placeholder 文本存在
+3. 如果当前 textual 版本的 TextArea 不支持 `placeholder` 参数：改为在 PromptInput 外层放一个 Label，内容为空时显示、不为空时隐藏，并在提交说明中记录这一点（实际：8.2.8 支持，未用备用方案）
+4. （开发中补充）新建 `src/mycoder/tui/keys.py`：`install_alt_enter_support()` 给 XTermParser 打补丁，把 ESC+CR / ESC+LF 识别为 `alt+enter`，其他序列交回原逻辑；MyCoderApp 启动前调用。测试：解析 `\x1b\r` 得到 `alt+enter`，`\r` 仍是 `enter`，`\x1bx` 仍是 `alt+x`
+5. 测试（最小测试 App，用 Pilot）：输入 `hi` 后按 enter，App 收到一次 Submitted("hi")，输入框已清空；输入 `a`、alt+enter、`b`、alt+enter、`c` 后按 enter，收到 `"a\nb\nc"`；只输入空格就按 enter，不发送 Submitted；空输入框时 placeholder 文本存在
 
 **验证：** `python -m pytest tests/test_widgets.py -q` 全部通过
 

@@ -126,7 +126,7 @@ class FakeBackend:
 
 
 @pytest.fixture
-def fake_backend():
+def fake_protocol():
     from mycoder.providers import registry
 
     backend = FakeBackend()

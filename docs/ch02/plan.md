@@ -408,7 +408,7 @@ mycoder/
 | 异步模型 | Textual worker（同一个事件循环）+ httpx 异步流 | 网络和渲染互不阻塞（N1）；不需要线程，界面可以直接更新 |
 | 流式期间的渲染 | 纯文本 `Text(buffer)`；结束后渲染一次 `rich.markdown.Markdown` | 符合 F8；流式期间不反复解析 Markdown，性能稳定；放在 Static 里，窗口缩放时自动重新排版（N6） |
 | Ctrl+C | App 级别的 priority 绑定直接退出 | F10 要求任何状态下都退出；Textual 默认把 Ctrl+C 当作复制/提示，需要显式覆盖 |
-| Alt+Enter | 在 PromptInput 中处理 `alt+enter` 键 | 用户指定。Windows Terminal 需要解除 Alt+Enter 的全屏绑定（写进 README）；是否能收到这个按键要在真实终端里手动验收 |
+| Alt+Enter | 在 PromptInput 中处理 `alt+enter` 键；`tui/keys.py` 给 Textual 的 XTermParser 打一个小补丁，把 ESC+CR / ESC+LF 识别为 `alt+enter` | 用户指定。开发中发现 Textual 8.2.8 只给单字符键名加 `alt+` 前缀，ESC+CR 会被当成普通 `enter`（会误发送），所以需要补丁；其他按键不受影响。Windows Terminal 需要解除 Alt+Enter 的全屏绑定（写进 README）；是否能收到这个按键要在真实终端里手动验收 |
 | 自动滚动 | 只有在用户本来就处于底部时才跟随新内容 | 用户向上翻看时不会被强制拉回底部（AC17） |
 | 计时刷新频率 | 0.1 秒 | spinner 动画流畅，秒数显示及时；开销可以忽略 |
 | 配置查找 | `./mycoder.yaml` 优先，其次 `~/.mycoder/config.yaml` | spec F1；全局安装后在任意目录都能用 |
