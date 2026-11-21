@@ -174,7 +174,8 @@
    - `finished(elapsed)`：`body.update(Markdown(_buffer))`；`timer.stop(elapsed)`；调用 `on_change()`
    - `failed(error, elapsed)`：`timer.stop(elapsed)`；error 显示 `✗ {title}：{detail}` 加换行和 hint（hint 用 dim 样式）；显示 error；调用 `on_change()`
    - 提供只读属性 `buffer` 和 `rendered_markdown: bool`（便于测试）
-3. 测试（在最小测试 App 中挂载）：text×3 之后 body 的内容为 Text（纯文本），内容等于三段拼接；finished 之后 body 的内容为 Markdown，`rendered_markdown` 为 True；failed 之后 error 可见，渲染文本包含 title 和 hint；UserMessage 的渲染文本以 `❯ ` 开头
+   - （2026-11-22 修改，修复拖动窗口卡顿）`finished` 改为 `body.update(CachedRender(ChatMarkdown(_buffer)))`：`ChatMarkdown` 的代码块用 `FastCodeBlock`，Pygments 高亮结果按代码内容缓存（lru_cache）；`CachedRender` 按布局宽度缓存渲染好的行（最多 8 个宽度）。渲染效果与 Rich 原版 Markdown 完全一致
+3. 测试（在最小测试 App 中挂载）：text×3 之后 body 的内容为 Text（纯文本），内容等于三段拼接；finished 之后 body 的内容为 CachedRender，包着一个 Markdown，`rendered_markdown` 为 True；ChatMarkdown 与 Rich 原版 Markdown 在不同宽度、有无颜色时输出完全相同（样例含 tab、超长行、无语言和未知语言代码块）；CachedRender 输出与直接渲染相同，并且同一宽度只渲染一次；failed 之后 error 可见，渲染文本包含 title 和 hint；UserMessage 的渲染文本以 `❯ ` 开头
 
 **验证：** `python -m pytest tests/test_widgets.py -q` 全部通过
 

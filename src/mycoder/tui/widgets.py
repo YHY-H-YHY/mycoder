@@ -4,9 +4,16 @@ from __future__ import annotations
 
 import time
 from collections.abc import Callable
+from functools import lru_cache
 from pathlib import Path
 
-from rich.markdown import Markdown
+from rich.console import Console, ConsoleOptions, RenderableType, RenderResult
+from rich.markdown import CodeBlock, Markdown
+from rich.measure import Measurement
+from rich.padding import Padding
+from rich.segment import Segment
+from rich.style import Style
+from rich.syntax import Syntax
 from rich.text import Text
 from textual import events
 from textual.containers import Horizontal, Vertical
@@ -30,6 +37,58 @@ def format_timer(elapsed: float, got_text: bool, final: bool, frame: int) -> str
     if not got_text:
         return f"{spinner} Imagining… ({seconds}s)"
     return f"{spinner} ({seconds}s)"
+
+
+@lru_cache(maxsize=256)
+def _highlight(code: str, lexer_name: str, theme: str) -> tuple[Text, Style]:
+    """Pygments highlighting is width-independent, so do it once per code block."""
+    syntax = Syntax(code, lexer_name, theme=theme, word_wrap=True, padding=1)
+    return syntax.highlight(code), syntax._get_base_style()
+
+
+class FastCodeBlock(CodeBlock):
+    """Same look as Rich's CodeBlock, but re-uses the cached highlighting on re-render."""
+
+    def __rich_console__(self, console: Console, options: ConsoleOptions) -> RenderResult:
+        text, base_style = _highlight(str(self.text).rstrip(), self.lexer_name, self.theme)
+        text = text.copy()
+        text.rstrip()  # highlight() ends with a newline; Syntax drops it, so do we
+        yield Padding(text, 1, style=base_style, expand=True)
+
+
+class ChatMarkdown(Markdown):
+    elements = {**Markdown.elements, "fence": FastCodeBlock, "code_block": FastCodeBlock}
+
+
+class CachedRender:
+    """Wraps a Rich renderable and caches its rendered lines per layout width.
+
+    Textual re-renders every visible renderable on each layout pass (resize, scroll, hover).
+    Rich Markdown re-parses and re-highlights code blocks with Pygments on every render, so
+    without this cache dragging the window re-renders the whole history many times a second.
+    """
+
+    MAX_ENTRIES = 8
+
+    def __init__(self, renderable: RenderableType) -> None:
+        self.renderable = renderable
+        self._cache: dict[tuple, list[list[Segment]]] = {}
+
+    def __rich_console__(self, console: Console, options: ConsoleOptions) -> RenderResult:
+        key = (options.max_width, options.justify, options.overflow, options.no_wrap)
+        lines = self._cache.get(key)
+        if lines is None:
+            lines = console.render_lines(self.renderable, options.update(height=None), pad=False)
+            if len(self._cache) >= self.MAX_ENTRIES:
+                self._cache.clear()
+            self._cache[key] = lines
+        new_line = Segment.line()
+        for line in lines:
+            yield from line
+            yield new_line
+
+    def __rich_measure__(self, console: Console, options: ConsoleOptions) -> Measurement:
+        return Measurement.get(console, options, self.renderable)
 
 
 class Banner(Static):
@@ -131,7 +190,7 @@ class AssistantMessage(Vertical):
 
     def finished(self, elapsed: float) -> None:
         if self._buffer.strip():
-            self.body.update(Markdown(self._buffer))
+            self.body.update(CachedRender(ChatMarkdown(self._buffer)))
         self._markdown = True
         self.timer.stop(elapsed)
         self._on_change()

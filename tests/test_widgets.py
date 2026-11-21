@@ -1,5 +1,7 @@
 import asyncio
+import io
 
+from rich.console import Console
 from rich.markdown import Markdown
 from rich.text import Text
 from textual._xterm_parser import XTermParser
@@ -9,6 +11,8 @@ from mycoder.providers.errors import AuthError
 from mycoder.tui.widgets import (
     PLACEHOLDER,
     AssistantMessage,
+    CachedRender,
+    ChatMarkdown,
     PromptInput,
     StatusBar,
     TurnTimer,
@@ -75,10 +79,41 @@ async def test_assistant_stream_then_markdown():
         assert "Imagining" not in plain(msg.timer)
         msg.finished(2.0)
         await pilot.pause()
-        assert isinstance(msg.body.content, Markdown)
+        assert isinstance(msg.body.content, CachedRender)
+        assert isinstance(msg.body.content.renderable, Markdown)
         assert msg.rendered_markdown
         assert plain(msg.timer) == "(2s)"
         assert len(changes) == 4
+
+
+SAMPLE_MD = (
+    "# 标题\n\n- 列表项\n\n"
+    "```python\ndef f():\n\treturn 1  # tab\nx = '" + "a" * 120 + "'\n```\n\n"
+    "```\nplain block\n```\n\n    indented code\n\n```nosuchlang\nfoo\n```\n"
+)
+
+
+def _render(renderable, width: int, styles: bool = False) -> str:
+    console = Console(
+        width=width, record=True, file=io.StringIO(), legacy_windows=False,
+        color_system="truecolor" if styles else None, force_terminal=styles,
+    )
+    console.print(renderable)
+    return console.export_text(styles=styles)
+
+
+def test_chat_markdown_matches_rich_markdown():
+    for width in (30, 80):
+        for styles in (False, True):
+            fast = _render(ChatMarkdown(SAMPLE_MD), width, styles)
+            assert fast == _render(Markdown(SAMPLE_MD), width, styles)
+
+
+def test_cached_render_same_output_and_caches_per_width():
+    cached = CachedRender(ChatMarkdown(SAMPLE_MD))
+    for width in (40, 80, 40):
+        assert _render(cached, width) == _render(ChatMarkdown(SAMPLE_MD), width)
+    assert len(cached._cache) == 2
 
 
 async def test_assistant_failed():
