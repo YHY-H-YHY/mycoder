@@ -18,19 +18,25 @@ from mycoder.providers.openai_compat import OpenAICompatProvider
 from tests.conftest import load_sse, make_client, sse_response
 
 SECRET = "sk-secret-1234567890"
-CFG = ProviderConfig("t", "test", "test-model", "https://api.example.test/v1", SECRET)
+CFG = ProviderConfig("t", "test", "test-model", SECRET, "https://api.example.test/v1")
 MSGS = [ChatMessage("user", "你好")]
+SYSTEM = "你是测试助手"
 
 
 class _TestProvider(OpenAICompatProvider):
+    DEFAULT_BASE_URL = "https://default.example.test/v9"
+
     def thinking_params(self):
         return {"x_think": True}
 
 
-async def run(handler, thinking=False, cfg=CFG):
+async def collect(provider, thinking=False, system=SYSTEM):
+    return [e async for e in provider.stream_chat(system, MSGS, thinking=thinking)]
+
+
+async def run(handler, thinking=False, cfg=CFG, system=SYSTEM):
     async with make_client(handler) as client:
-        p = _TestProvider(cfg, client)
-        return [e async for e in p.stream_chat(MSGS, thinking=thinking)]
+        return await collect(_TestProvider(cfg, client), thinking, system)
 
 
 def capture(fixture="openai_text"):
@@ -43,7 +49,7 @@ def capture(fixture="openai_text"):
     return seen, handler
 
 
-# ---- T11: request building ----
+# ---- request building ----
 
 async def test_request_without_thinking():
     seen, handler = capture()
@@ -53,11 +59,20 @@ async def test_request_without_thinking():
     assert "x_think" not in body
     assert body["stream"] is True
     assert body["model"] == "test-model"
-    assert body["messages"] == [{"role": "user", "content": "你好"}]
+    assert body["messages"] == [
+        {"role": "system", "content": SYSTEM},
+        {"role": "user", "content": "你好"},
+    ]
     assert req.method == "POST"
     assert str(req.url) == "https://api.example.test/v1/chat/completions"
     assert req.headers["authorization"] == f"Bearer {SECRET}"
     assert req.headers["accept"] == "text/event-stream"
+
+
+async def test_empty_system_is_omitted():
+    seen, handler = capture()
+    await run(handler, system="")
+    assert json.loads(seen[0].content)["messages"] == [{"role": "user", "content": "你好"}]
 
 
 async def test_request_with_thinking():
@@ -66,14 +81,21 @@ async def test_request_with_thinking():
     assert json.loads(seen[0].content)["x_think"] is True
 
 
+async def test_default_base_url_used_when_not_configured():
+    cfg = ProviderConfig("t", "test", "m", SECRET)
+    seen, handler = capture()
+    await run(handler, cfg=cfg)
+    assert str(seen[0].url) == "https://default.example.test/v9/chat/completions"
+
+
 async def test_no_double_slash():
-    cfg = ProviderConfig("t", "test", "m", "https://api.example.test/", SECRET)
+    cfg = ProviderConfig("t", "test", "m", SECRET, "https://api.example.test/")
     seen, handler = capture()
     await run(handler, cfg=cfg)
     assert str(seen[0].url) == "https://api.example.test/chat/completions"
 
 
-# ---- T12: stream parsing ----
+# ---- stream parsing ----
 
 async def test_deepseek_thinking_stream():
     _, handler = capture("deepseek_thinking")
@@ -99,7 +121,7 @@ async def test_truncated_stream():
     got = []
     with pytest.raises(StreamInterruptedError):
         async with make_client(handler) as client:
-            async for e in _TestProvider(CFG, client).stream_chat(MSGS, thinking=False):
+            async for e in _TestProvider(CFG, client).stream_chat(SYSTEM, MSGS, thinking=False):
                 got.append(e)
     assert got == [TextDelta("part one "), TextDelta("part two")]
 
@@ -110,7 +132,7 @@ async def test_inline_error():
         await run(handler)
 
 
-# ---- T13: HTTP errors and transport failures ----
+# ---- HTTP errors and transport failures ----
 
 @pytest.mark.parametrize(
     ("status", "body", "cls"),
@@ -151,7 +173,7 @@ async def test_read_error_mid_stream():
     got = []
     with pytest.raises(StreamInterruptedError):
         async with make_client(handler) as client:
-            async for e in _TestProvider(CFG, client).stream_chat(MSGS, thinking=False):
+            async for e in _TestProvider(CFG, client).stream_chat(SYSTEM, MSGS, thinking=False):
                 got.append(e)
     assert got == [TextDelta("part one ")]
 

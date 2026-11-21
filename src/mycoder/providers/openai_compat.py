@@ -30,18 +30,22 @@ class OpenAICompatProvider(Provider):
         """Extra request body fields that switch thinking mode on."""
 
     def _build_request(
-        self, messages: Sequence[ChatMessage], thinking: bool
+        self, system: str, messages: Sequence[ChatMessage], thinking: bool
     ) -> tuple[str, dict[str, str], dict[str, Any]]:
         cfg = self.config
-        url = f"{cfg.base_url.rstrip('/')}/chat/completions"
+        url = f"{self.base_url}/chat/completions"
         headers = {
             "Authorization": f"Bearer {cfg.api_key}",
             "Content-Type": "application/json",
             "Accept": "text/event-stream",
         }
+        wire_messages: list[dict[str, str]] = []
+        if system:
+            wire_messages.append({"role": "system", "content": system})
+        wire_messages.extend({"role": m.role, "content": m.content} for m in messages)
         body: dict[str, Any] = {
             "model": cfg.model,
-            "messages": [{"role": m.role, "content": m.content} for m in messages],
+            "messages": wire_messages,
             "stream": True,
         }
         if thinking:
@@ -49,9 +53,9 @@ class OpenAICompatProvider(Provider):
         return url, headers, body
 
     async def stream_chat(
-        self, messages: Sequence[ChatMessage], *, thinking: bool
+        self, system: str, messages: Sequence[ChatMessage], *, thinking: bool
     ) -> AsyncIterator[StreamEvent]:
-        url, headers, body = self._build_request(messages, thinking)
+        url, headers, body = self._build_request(system, messages, thinking)
         secrets = [self.config.api_key]
         started = False
         try:

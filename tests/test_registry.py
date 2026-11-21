@@ -7,7 +7,7 @@ from mycoder.providers.base import Provider, TextDelta
 
 
 class MockProvider(Provider):
-    async def stream_chat(self, messages, *, thinking):
+    async def stream_chat(self, system, messages, *, thinking):
         yield TextDelta("ok")
 
 
@@ -20,7 +20,7 @@ def mock_protocol():
 
 def test_register_and_create(mock_protocol):
     assert "mock" in registry.available_protocols()
-    cfg = ProviderConfig("m", "mock", "model", "http://x", "sk-xxxxxxxx")
+    cfg = ProviderConfig("m", "mock", "model", "sk-xxxxxxxx")
     p = registry.create_provider(cfg, httpx.AsyncClient())
     assert isinstance(p, MockProvider)
     assert p.config is cfg
@@ -32,7 +32,7 @@ def test_duplicate_registration(mock_protocol):
 
 
 def test_unknown_protocol():
-    cfg = ProviderConfig("m", "nope-proto", "model", "http://x", "sk-xxxxxxxx")
+    cfg = ProviderConfig("m", "nope-proto", "model", "sk-xxxxxxxx")
     with pytest.raises(KeyError):
         registry.create_provider(cfg, httpx.AsyncClient())
 

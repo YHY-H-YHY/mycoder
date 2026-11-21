@@ -5,7 +5,7 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from collections.abc import AsyncIterator, Sequence
 from dataclasses import dataclass
-from typing import Literal
+from typing import ClassVar, Literal
 
 import httpx
 
@@ -32,6 +32,8 @@ StreamEvent = ThinkingDelta | TextDelta
 
 
 class Provider(ABC):
+    DEFAULT_BASE_URL: ClassVar[str] = ""
+
     def __init__(self, config: ProviderConfig, client: httpx.AsyncClient) -> None:
         self._config = config
         self._client = client
@@ -40,9 +42,13 @@ class Provider(ABC):
     def config(self) -> ProviderConfig:
         return self._config
 
+    @property
+    def base_url(self) -> str:
+        return (self._config.base_url or self.DEFAULT_BASE_URL).rstrip("/")
+
     @abstractmethod
     def stream_chat(
-        self, messages: Sequence[ChatMessage], *, thinking: bool
+        self, system: str, messages: Sequence[ChatMessage], *, thinking: bool
     ) -> AsyncIterator[StreamEvent]:
         """Send one streaming request and yield events as they arrive.
 

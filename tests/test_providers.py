@@ -10,69 +10,95 @@ from mycoder.providers.deepseek import DeepSeekProvider
 from mycoder.providers.openai import OpenAIProvider
 from tests.conftest import load_sse, make_client, sse_response
 
-CFG = ProviderConfig("t", "mock", "m", "http://example.test", "sk-test-12345678")
+KEY = "sk-test-12345678"
 
-
-# ---- T7 ----
 
 def test_provider_is_abstract():
     with pytest.raises(TypeError):
-        Provider(CFG, httpx.AsyncClient())  # type: ignore[abstract]
+        Provider(ProviderConfig("t", "x", "m", KEY), httpx.AsyncClient())  # type: ignore[abstract]
 
 
 async def test_subclass_streams_events():
     class Two(Provider):
-        async def stream_chat(self, messages, *, thinking):
+        async def stream_chat(self, system, messages, *, thinking):
             yield TextDelta("a")
             yield TextDelta("b")
 
+    cfg = ProviderConfig("t", "x", "m", KEY)
     async with httpx.AsyncClient() as client:
-        p = Two(CFG, client)
-        assert p.config is CFG
-        events = [e async for e in p.stream_chat([ChatMessage("user", "hi")], thinking=False)]
+        p = Two(cfg, client)
+        assert p.config is cfg
+        events = [e async for e in p.stream_chat("sys", [ChatMessage("user", "hi")],
+                                                 thinking=False)]
     assert events == [TextDelta("a"), TextDelta("b")]
 
-
-# ---- T14 ----
 
 def test_builtin_protocols_registered():
     protos = available_protocols()
     assert "deepseek" in protos
     assert "openai" in protos
+    assert "anthropic" not in protos
 
 
-async def body_for(protocol: str, thinking: bool, fixture="openai_text"):
-    cfg = ProviderConfig("p", protocol, "m", "http://example.test", "sk-test-12345678")
+async def request_for(protocol: str, thinking: bool, base_url=None, fixture="openai_text"):
+    cfg = ProviderConfig("p", protocol, "m", KEY, base_url)
     seen = []
 
     def handler(request):
-        seen.append(json.loads(request.content))
+        seen.append(request)
         return sse_response(load_sse(fixture))
 
     async with make_client(handler) as client:
         provider = create_provider(cfg, client)
-        events = [e async for e in provider.stream_chat([ChatMessage("user", "x")],
-                                                         thinking=thinking)]
+        events = [e async for e in provider.stream_chat("系统提示", [ChatMessage("user", "x")],
+                                                        thinking=thinking)]
     return provider, seen[0], events
 
 
-async def test_deepseek_thinking_param():
-    provider, body, _ = await body_for("deepseek", True)
+# ---- AC6: default endpoints ----
+
+async def test_deepseek_default_url():
+    provider, req, _ = await request_for("deepseek", False)
     assert isinstance(provider, DeepSeekProvider)
-    assert body["thinking"] == {"type": "enabled"}
-    _, body, _ = await body_for("deepseek", False)
-    assert "thinking" not in body
+    assert str(req.url) == "https://api.deepseek.com/chat/completions"
+
+
+async def test_openai_default_url():
+    provider, req, _ = await request_for("openai", False)
+    assert isinstance(provider, OpenAIProvider)
+    assert str(req.url) == "https://api.openai.com/v1/chat/completions"
+
+
+async def test_configured_base_url_overrides():
+    _, req, _ = await request_for("openai", False, base_url="https://api.deepseek.com")
+    assert str(req.url) == "https://api.deepseek.com/chat/completions"
+
+
+# ---- AC7: system prompt and thinking params ----
+
+async def test_system_prompt_first():
+    _, req, _ = await request_for("deepseek", False)
+    msgs = json.loads(req.content)["messages"]
+    assert msgs[0] == {"role": "system", "content": "系统提示"}
+
+
+async def test_deepseek_thinking_param():
+    _, req, _ = await request_for("deepseek", True)
+    assert json.loads(req.content)["thinking"] == {"type": "enabled"}
+    _, req, _ = await request_for("deepseek", False)
+    body = json.loads(req.content)
+    assert "thinking" not in body and "reasoning_effort" not in body
 
 
 async def test_openai_thinking_param():
-    provider, body, _ = await body_for("openai", True)
-    assert isinstance(provider, OpenAIProvider)
-    assert body["reasoning_effort"] == "medium"
-    _, body, _ = await body_for("openai", False)
-    assert "reasoning_effort" not in body
+    _, req, _ = await request_for("openai", True)
+    assert json.loads(req.content)["reasoning_effort"] == "medium"
+    _, req, _ = await request_for("openai", False)
+    body = json.loads(req.content)
+    assert "reasoning_effort" not in body and "thinking" not in body
 
 
 async def test_deepseek_yields_thinking():
-    _, _, events = await body_for("deepseek", True, fixture="deepseek_thinking")
+    _, _, events = await request_for("deepseek", True, fixture="deepseek_thinking")
     assert any(isinstance(e, ThinkingDelta) for e in events)
     assert any(isinstance(e, TextDelta) for e in events)

@@ -40,7 +40,13 @@ def load_sse(name: str) -> str:
     return (FIXTURES / "sse" / f"{name}.txt").read_text(encoding="utf-8")
 
 
-# ---- Fakes for conversation / app tests ----
+def provider_cfg(name: str = "fake", thinking: bool = False, protocol: str = "fake",
+                 key: str = "sk-fake-1234567890", base_url: str | None = None,
+                 model: str | None = None) -> ProviderConfig:
+    return ProviderConfig(name, protocol, model or f"{name}-model", key, base_url, thinking)
+
+
+# ---- Fakes for conversation / TUI tests ----
 
 HANG = object()  # FakeProvider script item: block until cancelled
 
@@ -60,23 +66,17 @@ class FakeView:
     def __init__(self) -> None:
         self.calls: list[tuple[Any, ...]] = []
 
-    def start(self, *, thinking: bool) -> None:
-        self.calls.append(("start", thinking))
+    def started(self) -> None:
+        self.calls.append(("started",))
 
-    def thinking(self, text: str) -> None:
-        self.calls.append(("thinking", text))
+    def text(self, delta: str) -> None:
+        self.calls.append(("text", delta))
 
-    def thinking_done(self, seconds: float) -> None:
-        self.calls.append(("thinking_done", seconds))
+    def finished(self, elapsed: float) -> None:
+        self.calls.append(("finished", elapsed))
 
-    def text(self, text: str) -> None:
-        self.calls.append(("text", text))
-
-    def finish(self, *, interrupted: bool) -> None:
-        self.calls.append(("finish", interrupted))
-
-    def fail(self, error) -> None:
-        self.calls.append(("fail", error))
+    def failed(self, error, elapsed: float) -> None:
+        self.calls.append(("failed", error, elapsed))
 
     def kinds(self) -> list[str]:
         return [c[0] for c in self.calls]
@@ -84,16 +84,16 @@ class FakeView:
 
 class FakeProvider(Provider):
     """Plays back a script: events are yielded, exceptions raised, callables called,
-    HANG blocks forever. Records every request it receives."""
+    HANG blocks forever. Records every request it receives as (system, messages, thinking)."""
 
     def __init__(self, config: ProviderConfig, client: Any = None,
                  script: list[Any] | None = None) -> None:
         super().__init__(config, client)
         self.script = list(script or [])
-        self.requests: list[tuple[list, bool]] = []
+        self.requests: list[tuple[str, list, bool]] = []
 
-    async def stream_chat(self, messages, *, thinking):
-        self.requests.append((list(messages), thinking))
+    async def stream_chat(self, system, messages, *, thinking):
+        self.requests.append((system, list(messages), thinking))
         for item in self.script:
             if item is HANG:
                 await asyncio.Event().wait()
@@ -106,6 +106,30 @@ class FakeProvider(Provider):
             await asyncio.sleep(0)
 
 
-def provider_cfg(name: str = "fake", thinking: bool = False, protocol: str = "fake",
-                 key: str = "sk-fake-1234567890") -> ProviderConfig:
-    return ProviderConfig(name, protocol, f"{name}-model", "http://fake.test", key, thinking)
+class FakeBackend:
+    """Shared state for the 'fake' protocol: tests set .script; every created provider
+    is recorded in .providers."""
+
+    def __init__(self) -> None:
+        self.script: list[Any] = []
+        self.providers: list[FakeProvider] = []
+
+    def factory(self, config: ProviderConfig, client: Any) -> FakeProvider:
+        provider = FakeProvider(config, client, script=self.script)
+        provider.script = self.script  # share the list so tests can change it later
+        self.providers.append(provider)
+        return provider
+
+    @property
+    def requests(self) -> list[tuple[str, list, bool]]:
+        return [r for p in self.providers for r in p.requests]
+
+
+@pytest.fixture
+def fake_backend():
+    from mycoder.providers import registry
+
+    backend = FakeBackend()
+    registry.register_protocol("fake", backend.factory)
+    yield backend
+    registry._REGISTRY.pop("fake", None)
