@@ -14,20 +14,20 @@
 
 ## 编译、测试与依赖
 
-- [ ] 全部自动化测试通过（验证：`python -m pytest -q`，0 failed）【自动】
-- [ ] lint 无错误（验证：`python -m ruff check src tests`）【自动】
-- [ ] 离线环境下测试全部通过（AC20）（验证：把 `HTTP_PROXY`、`HTTPS_PROXY`、`ALL_PROXY` 指向 `http://127.0.0.1:9` 后执行 `python -m pytest -q`，0 failed）【自动】
-- [ ] 依赖中没有 prompt_toolkit 和厂商 SDK（验证：查看 `pyproject.toml` 的 dependencies，只有 httpx、textual、rich、PyYAML）【自动】
-- [ ] 全局命令可用（验证：在任意目录执行 `mycoder --version`）【手动】
+- [x] 全部自动化测试通过（验证：`python -m pytest -q`，0 failed）【自动】
+- [x] lint 无错误（验证：`python -m ruff check src tests`）【自动】
+- [x] 离线环境下测试全部通过（AC20）（验证：把 `HTTP_PROXY`、`HTTPS_PROXY`、`ALL_PROXY` 指向 `http://127.0.0.1:9` 后执行 `python -m pytest -q`，0 failed）【自动】
+- [x] 依赖中没有 prompt_toolkit 和厂商 SDK（验证：查看 `pyproject.toml` 的 dependencies，只有 httpx、textual、rich、PyYAML）【自动】
+- [x] 全局命令可用（验证：在任意目录执行 `mycoder --version`）【手动】
 
 ## 配置与启动
 
 - [ ] 只有一个 provider 时直接进入对话（AC1）（验证：使用只有一项的 `~/.mycoder/config.yaml` 启动，没有出现选择列表，状态栏显示该 provider）【手动 + 自动】
 - [ ] 配置文件不存在时给出提示和示例（AC2）（验证：在没有 `mycoder.yaml` 的目录中临时重命名 `~/.mycoder/config.yaml` 后启动，提示中列出两个查找路径并附示例配置；`echo $LASTEXITCODE` 结果不为 0；没有 Traceback）【手动 + 自动】
-- [ ] YAML 语法错误时指明问题（AC2）（验证：配置中故意写错缩进或括号，提示中包含「YAML」，退出码不为 0，没有 Traceback）【自动】
-- [ ] 缺少 api_key 时指明是哪一项（AC2）（验证：删掉某一项的 api_key，提示中包含该 provider 的名称和 `api_key`，退出码不为 0）【自动】
-- [ ] protocol 非法时列出可选值（AC2）（验证：protocol 写成 `anthropic`，提示中包含 `deepseek, openai`，退出码不为 0）【自动】
-- [ ] name 重复时报错（AC2）（验证：两项同名，提示中包含「重复」，退出码不为 0）【自动】
+- [x] YAML 语法错误时指明问题（AC2）（验证：配置中故意写错缩进或括号，提示中包含「YAML」，退出码不为 0，没有 Traceback）【自动】
+- [x] 缺少 api_key 时指明是哪一项（AC2）（验证：删掉某一项的 api_key，提示中包含该 provider 的名称和 `api_key`，退出码不为 0）【自动】
+- [x] protocol 非法时列出可选值（AC2）（验证：protocol 写成 `anthropic`，提示中包含 `deepseek, openai`，退出码不为 0）【自动】
+- [x] name 重复时报错（AC2）（验证：两项同名，提示中包含「重复」，退出码不为 0）【自动】
 - [ ] 当前目录的 `mycoder.yaml` 优先（AC3）（验证：在放了多 provider `mycoder.yaml` 的目录中启动，出现选择列表；换到其他目录启动，直接使用 `~/.mycoder/config.yaml`）【手动 + 自动】
 - [ ] 多个 provider 时出现选择列表（AC4）（验证：列表中每行显示名称和模型；按 ↓ 再按 Enter 进入对话，状态栏左侧是第 2 项的名称、右侧是它的模型）【手动 + 自动】
 - [ ] 在选择列表按 Esc 退出（AC4）（验证：按 Esc 后回到 shell，终端正常）【手动 + 自动】
@@ -35,9 +35,9 @@
 ## 协议与请求
 
 - [ ] 两种协议都能正常对话（AC5）（验证：分别用 deepseek 协议、以及 openai 协议加 `base_url: https://api.deepseek.com` 的配置各聊两轮，都能收到流式回复；输入、计时、渲染、错误显示的行为一致）【手动】
-- [ ] 不填 base_url 时使用官方默认地址（AC6）（验证：离线测试检查请求地址：deepseek 为 `https://api.deepseek.com/chat/completions`，openai 为 `https://api.openai.com/v1/chat/completions`）【自动】
-- [ ] 请求包含系统提示词和完整历史（AC7）（验证：离线测试检查请求体，第一条是 system 消息，后面依次是全部历史和本轮输入）【自动】
-- [ ] thinking 开关对应正确的请求参数（AC7）（验证：离线测试检查：deepseek 开启时有 `thinking.type == "enabled"`，openai 开启时有 `reasoning_effort`；关闭时两种协议都没有这些字段）【自动】
+- [x] 不填 base_url 时使用官方默认地址（AC6）（验证：离线测试检查请求地址：deepseek 为 `https://api.deepseek.com/chat/completions`，openai 为 `https://api.openai.com/v1/chat/completions`）【自动】
+- [x] 请求包含系统提示词和完整历史（AC7）（验证：离线测试检查请求体，第一条是 system 消息，后面依次是全部历史和本轮输入）【自动】
+- [x] thinking 开关对应正确的请求参数（AC7）（验证：离线测试检查：deepseek 开启时有 `thinking.type == "enabled"`，openai 开启时有 `reasoning_effort`；关闭时两种协议都没有这些字段）【自动】
 - [ ] 系统提示词生效（验证：问「你是谁？」，回答中自称 mycoder）【手动】
 
 ## 流式与思考
@@ -77,7 +77,7 @@
 - [ ] 不存在的模型显示模型或地址不存在（AC14）（验证：model 写成 `no-such-model`，显示红色的「模型或地址不存在」）【手动 + 自动】
 - [ ] 不可达的地址显示网络不可达（AC14）（验证：base_url 写成 `http://127.0.0.1:9`，显示红色的「网络不可达」）【手动 + 自动】
 - [ ] 出错后可以继续对话，失败的一轮不进入上下文（AC14）（验证：离线测试中失败后再发一条，请求中不包含失败的那一轮；手动：先用正确配置聊一轮「我叫小明」，再断网发一条失败，恢复网络后问「我叫什么」，仍能答出「小明」）【手动 + 自动】
-- [ ] 限流、服务端错误、回复中途断开有对应提示（AC15）（验证：离线模拟 429、500 和没有结束标记的流，分别显示「请求被限流」「服务端错误」「回复中途断开」）【自动】
+- [x] 限流、服务端错误、回复中途断开有对应提示（AC15）（验证：离线模拟 429、500 和没有结束标记的流，分别显示「请求被限流」「服务端错误」「回复中途断开」）【自动】
 
 ## 密钥安全
 
@@ -108,4 +108,4 @@
   5. 回复结束后问「我叫什么」→ 答出「小明」
   6. 把窗口缩窄到约 60 列 → 布局不错位）【手动】
 
-- [ ] **场景 4：离线全流程**（验证：离线测试通过 MyCoderApp 和模拟 provider 完成「启动 → 选择 provider → 发送 → 流式 → 渲染 Markdown → 第二轮携带上下文 → 失败一轮 → 恢复 → Ctrl+C 退出」的完整流程）【自动】
+- [x] **场景 4：离线全流程**（验证：离线测试通过 MyCoderApp 和模拟 provider 完成「启动 → 选择 provider → 发送 → 流式 → 渲染 Markdown → 第二轮携带上下文 → 失败一轮 → 恢复 → Ctrl+C 退出」的完整流程）【自动】
