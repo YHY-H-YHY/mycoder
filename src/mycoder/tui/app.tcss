@@ -1,0 +1,102 @@
+Screen {
+    layout: vertical;
+}
+
+#chat {
+    height: 1fr;
+    padding: 0 1;
+    scrollbar-color: cyan 40%;
+}
+
+Banner {
+    color: cyan;
+    margin-bottom: 1;
+}
+
+ReadyLine {
+    color: $text-muted;
+    margin-bottom: 1;
+}
+
+UserMessage {
+    margin-top: 1;
+}
+
+AssistantMessage {
+    height: auto;
+    margin-bottom: 1;
+}
+
+AssistantMessage > .body {
+    height: auto;
+}
+
+TurnTimer {
+    color: cyan;
+    height: auto;
+}
+
+AssistantMessage > .error {
+    display: none;
+    height: auto;
+}
+
+AssistantMessage > .error.visible {
+    display: block;
+}
+
+#prompt-row {
+    height: auto;
+    max-height: 12;
+    border: round cyan;
+    margin: 0 1;
+}
+
+#prompt-row > #caret {
+    width: 2;
+    color: cyan;
+    text-style: bold;
+}
+
+PromptInput {
+    height: auto;
+    max-height: 10;
+    border: none;
+    padding: 0;
+    background: transparent;
+}
+
+PromptInput:focus {
+    border: none;
+}
+
+StatusBar {
+    height: 1;
+    padding: 0 2;
+    color: cyan;
+}
+
+#status-provider {
+    width: 1fr;
+}
+
+#status-model {
+    width: auto;
+}
+
+ProviderSelectScreen {
+    align: center middle;
+}
+
+ProviderSelectScreen > #select-title {
+    width: auto;
+    color: cyan;
+    margin-bottom: 1;
+}
+
+ProviderSelectScreen > OptionList {
+    width: 60;
+    max-width: 100%;
+    height: auto;
+    border: round cyan;
+}
