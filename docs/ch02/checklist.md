@@ -9,7 +9,6 @@
 - 已重新安装：`uv tool install --force .`，`mycoder --version` 输出 0.2.0
 - `~/.mycoder/config.yaml` 为新格式，至少包含一个 deepseek 协议的 provider（thinking: true）
 - 用于 AC4 的多 provider 配置：在某个测试目录放一份 `mycoder.yaml`，包含两项（例如 `deepseek-think`：thinking true；`deepseek-fast`：thinking false）
-- Windows Terminal 中已解除 Alt+Enter 的全屏绑定
 
 ---
 
@@ -55,7 +54,7 @@
 ## 界面
 
 - [ ] 启动界面元素齐全（AC10）（验证：自上而下看到：青色的 YHY 块状字图案；`mycoder v0.2.0`；`cwd: <当前目录>`；就绪提示行；青色圆角边框的输入框，左侧有 ❯，空时显示 `Send a message...`；最底部状态栏，左侧是 provider 名、右侧是模型名）【手动 + 自动】
-- [ ] Alt+Enter 换行，Enter 发送（AC12）（验证：输入「第一行」→ Alt+Enter →「第二行」→ Alt+Enter →「第三行」，输入框变高显示三行；按 Enter 后作为一条消息出现在对话区，输入框清空）【手动 + 自动】
+- [ ] Ctrl+J 换行，Enter 发送（AC12）（验证：输入「第一行」→ Ctrl+J →「第二行」→ Ctrl+J →「第三行」，输入框变高显示三行；按 Enter 后作为一条消息出现在对话区，输入框清空）【手动 + 自动】
 - [ ] 空白输入不提交（AC12）（验证：直接按 Enter，以及只输入空格后按 Enter，对话区没有新增消息）【手动 + 自动】
 - [ ] 等待和流式期间不能提交（AC12）（验证：发送一个长问题，在回复结束前输入文字并按 Enter，不会出现新的用户消息，输入的文字留在输入框里；回复结束后再按 Enter 才发送）【手动 + 自动】
 - [ ] 计时显示正确（AC16）（验证：发送后、第一个字出现前，看到带动画的 `Imagining… (Ns)`，秒数每秒增加；回复出现后计时继续；结束后显示 `(Ns)` 总耗时且不再变化）【手动 + 自动】

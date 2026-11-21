@@ -186,11 +186,11 @@
 1. `PromptInput(TextArea)`：构造时设置 `placeholder="Send a message..."`、`show_line_numbers=False`、`soft_wrap=True`；内部消息类 `Submitted(Message)`，带属性 `text`
 2. 重写 `async _on_key(event)`：
    - `event.key == "enter"`：`event.prevent_default(); event.stop()`；内容 `strip()` 后非空时 `post_message(Submitted(self.text))` 并 `self.clear()`
-   - `event.key == "alt+enter"`：`prevent_default`、`stop`，`self.insert("\n")`
+   - `event.key == "ctrl+j"`：`prevent_default`、`stop`，`self.insert("\n")`
    - 其他按键交给父类处理
 3. 如果当前 textual 版本的 TextArea 不支持 `placeholder` 参数：改为在 PromptInput 外层放一个 Label，内容为空时显示、不为空时隐藏，并在提交说明中记录这一点（实际：8.2.8 支持，未用备用方案）
-4. （开发中补充）新建 `src/mycoder/tui/keys.py`：`install_alt_enter_support()` 给 XTermParser 打补丁，把 ESC+CR / ESC+LF 识别为 `alt+enter`，其他序列交回原逻辑；MyCoderApp 启动前调用。测试：解析 `\x1b\r` 得到 `alt+enter`，`\r` 仍是 `enter`，`\x1bx` 仍是 `alt+x`
-5. 测试（最小测试 App，用 Pilot）：输入 `hi` 后按 enter，App 收到一次 Submitted("hi")，输入框已清空；输入 `a`、alt+enter、`b`、alt+enter、`c` 后按 enter，收到 `"a\nb\nc"`；只输入空格就按 enter，不发送 Submitted；空输入框时 placeholder 文本存在
+4. （2026-11-22 修改）换行键由 Alt+Enter 改为 Ctrl+J；原先为 Alt+Enter 添加的 `tui/keys.py` 补丁已删除。测试：解析 `\r` 得到 `enter`，`\n` 得到 `ctrl+j`
+5. 测试（最小测试 App，用 Pilot）：输入 `hi` 后按 enter，App 收到一次 Submitted("hi")，输入框已清空；输入 `a`、ctrl+j、`b`、ctrl+j、`c` 后按 enter，收到 `"a\nb\nc"`；只输入空格就按 enter，不发送 Submitted；空输入框时 placeholder 文本存在
 
 **验证：** `python -m pytest tests/test_widgets.py -q` 全部通过
 
@@ -200,7 +200,7 @@
 **依赖：** R7
 **步骤：**
 1. `Banner(Static)`：构造参数 `version`、`cwd`，内容为 `banner_text(...)`
-2. `ReadyLine(Static)`：内容固定为「就绪 · Enter 发送，Alt+Enter 换行，/exit 或 Ctrl+C 退出」，dim 样式
+2. `ReadyLine(Static)`：内容固定为「就绪 · Enter 发送，Ctrl+J 换行，/exit 或 Ctrl+C 退出」，dim 样式
 3. `StatusBar(Horizontal)`：两个子组件 `Static(id="status-provider")` 和 `Static(id="status-model")`；方法 `set_provider(name: str, model: str)`；初始显示 `选择供应商…` 和空字符串
 4. `app.tcss`：
    ```
@@ -324,7 +324,7 @@
 **文件：** `README.md`、全部源码
 **依赖：** R17
 **步骤：**
-1. 重写 README：功能简介；安装（`uv tool install --force .`）；配置（两个查找位置、6 个字段、默认地址、示例；提醒 api_key 是明文，配置文件不要提交到 git，放在项目目录时要加进 `.gitignore`）；使用（启动、选择 provider、Enter / Alt+Enter / `/exit` / Ctrl+C）；Windows Terminal 解除 Alt+Enter 全屏绑定的方法；开发（pytest、ruff）
+1. 重写 README：功能简介；安装（`uv tool install --force .`）；配置（两个查找位置、6 个字段、默认地址、示例；提醒 api_key 是明文，配置文件不要提交到 git，放在项目目录时要加进 `.gitignore`）；使用（启动、选择 provider、Enter / Ctrl+J / `/exit` / Ctrl+C）；为什么不用 Shift+Enter；开发（pytest、ruff）
 2. `python -m ruff check src tests`，修复所有问题
 3. `python -m pytest -q`
 4. 模拟离线：把 `HTTP_PROXY`、`HTTPS_PROXY`、`ALL_PROXY` 都指向 `http://127.0.0.1:9`（不存在的端口），再跑一次 `python -m pytest -q`

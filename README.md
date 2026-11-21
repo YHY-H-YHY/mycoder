@@ -60,22 +60,11 @@ mycoder
 ```
 
 - 只配置了一个供应商时直接进入对话；配置了多个时先用 ↑↓ 选择、Enter 确认（Esc 退出）
-- **Enter** 发送，**Alt+Enter** 换行
+- **Enter** 发送，**Ctrl+J** 换行
 - 回复进行中不能发送新消息
 - 输入 `/exit` 或在任何时候按 **Ctrl+C** 退出
 
-### Windows Terminal：解除 Alt+Enter 全屏绑定
-
-Windows Terminal 默认把 Alt+Enter 绑定为「切换全屏」，会导致 mycoder 收不到这个按键。解除方法：
-
-1. 打开 Windows Terminal 设置（`Ctrl+,`）→ 左下角「打开 JSON 文件」
-2. 在 `actions`（旧版本叫 `keybindings`）数组中加入：
-
-   ```json
-   { "command": "unbound", "keys": "alt+enter" }
-   ```
-
-3. 保存后即可在 mycoder 中用 Alt+Enter 换行
+> 为什么不用 Shift+Enter：大多数终端发送 Shift+Enter 时和普通 Enter 完全一样，程序无法区分；Ctrl+J 在几乎所有终端里都能可靠识别，不需要额外设置。
 
 ## 开发
 

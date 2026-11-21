@@ -175,7 +175,7 @@ class AssistantMessage(Vertical):   # 实现 TurnView
     #         timer（TurnTimer）
     #         error（Static，红色，默认隐藏）
 class TurnTimer(Static): ...        # 每 0.1 秒刷新一次：首字前显示「⠋ Imagining… (Ns)」，之后显示「(Ns)」，结束后定格
-class PromptInput(TextArea): ...    # Enter 发送 Submitted 消息；Alt+Enter 插入换行；占位文字 "Send a message..."
+class PromptInput(TextArea): ...    # Enter 发送 Submitted 消息；Ctrl+J 插入换行；占位文字 "Send a message..."
 class StatusBar(Horizontal): ...    # 左：provider 名称，右：模型名
 ```
 
@@ -266,7 +266,7 @@ view.finished(clock() - t0)
 - **TurnTimer**：用 `set_interval(0.1)` 刷新；显示内容由「开始时间、是否已收到正文、是否已结束」三个状态决定；秒数为向下取整的整数；动画帧使用 braille spinner。
 - **PromptInput(TextArea)**：
   - 拦截 `enter` 键：内容 `strip()` 后不为空时，发送 `PromptInput.Submitted(text)` 消息并清空；为空时什么都不做
-  - `alt+enter` 键：插入 `\n`
+  - `ctrl+j` 键：插入 `\n`
   - 高度随内容增长（`height: auto; max-height: 10`），带青色圆角边框，`placeholder="Send a message..."`
   - `disabled` 状态不由它管理，忙碌时由 App 拒绝提交
 - **StatusBar**：两个 Static，左对齐显示 provider 名称，右对齐显示模型名，青色文字，固定在底部
@@ -408,7 +408,7 @@ mycoder/
 | 异步模型 | Textual worker（同一个事件循环）+ httpx 异步流 | 网络和渲染互不阻塞（N1）；不需要线程，界面可以直接更新 |
 | 流式期间的渲染 | 纯文本 `Text(buffer)`；结束后渲染一次 `rich.markdown.Markdown` | 符合 F8；流式期间不反复解析 Markdown，性能稳定；放在 Static 里，窗口缩放时自动重新排版（N6） |
 | Ctrl+C | App 级别的 priority 绑定直接退出 | F10 要求任何状态下都退出；Textual 默认把 Ctrl+C 当作复制/提示，需要显式覆盖 |
-| Alt+Enter | 在 PromptInput 中处理 `alt+enter` 键；`tui/keys.py` 给 Textual 的 XTermParser 打一个小补丁，把 ESC+CR / ESC+LF 识别为 `alt+enter` | 用户指定。开发中发现 Textual 8.2.8 只给单字符键名加 `alt+` 前缀，ESC+CR 会被当成普通 `enter`（会误发送），所以需要补丁；其他按键不受影响。Windows Terminal 需要解除 Alt+Enter 的全屏绑定（写进 README）；是否能收到这个按键要在真实终端里手动验收 |
+| 换行键 | 在 PromptInput 中处理 `ctrl+j` 键 | 用户指定（2026-11-22 由 Alt+Enter 改为 Ctrl+J）。终端把 Enter 发成 CR、Ctrl+J 发成 LF，Textual 原生就能区分，不需要补丁，也不需要改终端设置。放弃 Alt+Enter：与 Windows Terminal 全屏快捷键冲突，且 Textual 8.2.8 会把 ESC+CR 报告成普通 enter；放弃 Shift+Enter：多数终端发送的序列与 Enter 相同 |
 | 自动滚动 | 只有在用户本来就处于底部时才跟随新内容 | 用户向上翻看时不会被强制拉回底部（AC17） |
 | 计时刷新频率 | 0.1 秒 | spinner 动画流畅，秒数显示及时；开销可以忽略 |
 | 配置查找 | `./mycoder.yaml` 优先，其次 `~/.mycoder/config.yaml` | spec F1；全局安装后在任意目录都能用 |

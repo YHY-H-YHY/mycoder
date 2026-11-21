@@ -18,7 +18,7 @@ from mycoder.providers.errors import ProviderError
 from mycoder.tui.banner import banner_text
 
 SPINNER = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
-READY_TEXT = "就绪 · Enter 发送，Alt+Enter 换行，/exit 或 Ctrl+C 退出"
+READY_TEXT = "就绪 · Enter 发送，Ctrl+J 换行，/exit 或 Ctrl+C 退出"
 PLACEHOLDER = "Send a message..."
 
 
@@ -149,7 +149,7 @@ class AssistantMessage(Vertical):
 
 
 class PromptInput(TextArea):
-    """Multi-line input: Enter submits, Alt+Enter inserts a newline."""
+    """Multi-line input: Enter submits, Ctrl+J inserts a newline."""
 
     class Submitted(Message):
         def __init__(self, text: str) -> None:
@@ -174,7 +174,7 @@ class PromptInput(TextArea):
                 self.post_message(self.Submitted(text))
                 self.clear()
             return
-        if event.key == "alt+enter":
+        if event.key == "ctrl+j":
             event.stop()
             event.prevent_default()
             self.insert("\n")

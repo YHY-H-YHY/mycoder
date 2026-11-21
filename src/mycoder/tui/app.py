@@ -17,7 +17,6 @@ from mycoder import __version__
 from mycoder.config import AppConfig, ProviderConfig
 from mycoder.conversation import Conversation
 from mycoder.providers.registry import create_provider
-from mycoder.tui.keys import install_alt_enter_support
 from mycoder.tui.select_provider import ProviderSelectScreen
 from mycoder.tui.widgets import (
     AssistantMessage,
@@ -46,7 +45,6 @@ class MyCoderApp(App[None]):
         client_factory: Callable[[], Any] = httpx.AsyncClient,
         cwd: Path | None = None,
     ) -> None:
-        install_alt_enter_support()
         super().__init__()
         self.config = config
         self._client_factory = client_factory

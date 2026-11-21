@@ -6,7 +6,6 @@ from textual._xterm_parser import XTermParser
 from textual.app import App
 
 from mycoder.providers.errors import AuthError
-from mycoder.tui.keys import install_alt_enter_support
 from mycoder.tui.widgets import (
     PLACEHOLDER,
     AssistantMessage,
@@ -117,12 +116,12 @@ async def test_enter_submits_and_clears():
         assert box.text == ""
 
 
-async def test_alt_enter_newlines():
+async def test_ctrl_j_newlines():
     box = PromptInput()
     app = Harness(box)
     async with app.run_test() as pilot:
         box.focus()
-        await pilot.press("a", "alt+enter", "b", "alt+enter", "c", "enter")
+        await pilot.press("a", "ctrl+j", "b", "ctrl+j", "c", "enter")
         await pilot.pause()
         assert app.submitted == ["a\nb\nc"]
 
@@ -149,12 +148,10 @@ def parse_keys(data: str) -> list[str]:
     return [e.key for e in events if hasattr(e, "key")]
 
 
-def test_parser_reports_alt_enter():
-    install_alt_enter_support()
-    assert parse_keys("\x1b\r") == ["alt+enter"]
+def test_parser_distinguishes_ctrl_j_from_enter():
+    # Terminals send Enter as CR and Ctrl+J as LF; Textual must keep them apart.
     assert parse_keys("\r") == ["enter"]
-    assert parse_keys("\x1bx") == ["alt+x"]
-    assert parse_keys("a") == ["a"]
+    assert parse_keys("\n") == ["ctrl+j"]
 
 
 # ---- R11: StatusBar ----
