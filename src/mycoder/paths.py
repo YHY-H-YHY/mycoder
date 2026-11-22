@@ -29,3 +29,16 @@ def find_config(cwd: Path) -> Path | None:
 
 def logs_dir() -> Path:
     return mycoder_home() / "logs"
+
+
+# Permission settings (ch06): user, project and local layers.
+def user_settings_path() -> Path:
+    return mycoder_home() / "settings.yaml"
+
+
+def project_settings_path(root: Path) -> Path:
+    return root / ".mycoder" / "settings.yaml"
+
+
+def local_settings_path(root: Path) -> Path:
+    return root / ".mycoder" / "settings.local.yaml"
