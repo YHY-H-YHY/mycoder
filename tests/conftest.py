@@ -98,10 +98,12 @@ class FakeProvider(Provider):
     used as the script of one request (request i plays ``script[i]``) when ``per_request``."""
 
     def __init__(self, config: ProviderConfig, client: Any = None,
-                 script: list[Any] | None = None) -> None:
+                 script: list[Any] | None = None,
+                 script_fn: Callable[[int], list[Any]] | None = None) -> None:
         super().__init__(config, client)
         self.script = list(script or [])
         self.per_request = False
+        self.script_fn = script_fn  # when set, request i plays script_fn(i)
         self.requests: list[tuple[str, list, bool]] = []
         self.tool_names: list[list[str]] = []
 
@@ -110,7 +112,9 @@ class FakeProvider(Provider):
         self.requests.append((system, list(messages), thinking))
         self.tool_names.append([t.name for t in tools])
         script = self.script
-        if self.per_request:
+        if self.script_fn is not None:
+            script = self.script_fn(index)
+        elif self.per_request:
             script = script[index] if index < len(script) else []
         for item in script:
             if item is HANG:
@@ -143,6 +147,23 @@ class FakeBackend:
         return [r for p in self.providers for r in p.requests]
 
 
+# ---- agent helpers ----
+
+def calls_event(*items: tuple[str, str, str]):
+    """ToolCallsEvent from (id, name, arguments) triples."""
+    from mycoder.providers.base import ToolCall, ToolCallsEvent
+
+    return ToolCallsEvent(tuple(ToolCall(i, n, a) for i, n, a in items))
+
+
+async def run_events(turn) -> list:
+    return [ev async for ev in turn.events()]
+
+
+def kinds(events) -> list[str]:
+    return [type(e).__name__ for e in events]
+
+
 # ---- Fake tool for registry / agent tests ----
 
 class FakeTool:
@@ -152,7 +173,7 @@ class FakeTool:
     @staticmethod
     def make(name: str = "fake", display: str = "Fake", key: str = "path",
              required: tuple[str, ...] = (), props: dict | None = None,
-             result: Any = None, timeout: float = 30.0):
+             result: Any = None, timeout: float = 30.0, read_only: bool = False):
         from mycoder.tools.base import Tool, ToolResult
 
         class _Fake(Tool):
@@ -179,6 +200,7 @@ class FakeTool:
         _Fake.name = name
         _Fake.display_name = display
         _Fake.timeout = timeout
+        _Fake.read_only = read_only
         return _Fake()
 
 
