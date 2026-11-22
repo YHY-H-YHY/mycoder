@@ -6,6 +6,7 @@ import pytest
 from mycoder.config import ProviderConfig
 from mycoder.providers.base import (
     ChatMessage,
+    SystemPrompt,
     TextDelta,
     ThinkingDelta,
     ToolCall,
@@ -131,7 +132,7 @@ async def stream(provider_cls, fixture=None, body=None):
 
     async with make_client(handler) as client:
         provider = provider_cls(cfg, client)
-        return [e async for e in provider.stream_chat("s", [ChatMessage("user", "q")],
+        return [e async for e in provider.stream_chat(SystemPrompt("s"), [ChatMessage("user", "q")],
                                                       thinking=True)]
 
 

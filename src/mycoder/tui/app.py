@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import logging
-import platform
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -17,7 +16,8 @@ from textual.widgets import Static
 from mycoder import __version__
 from mycoder.agent import Agent, Mode, Turn, UsageReport
 from mycoder.config import AppConfig, ProviderConfig
-from mycoder.prompts import EXECUTE_DIRECTIVE, build_system_prompt
+from mycoder.prompt import EXECUTE_DIRECTIVE, build_system_prompt, gather_environment
+from mycoder.providers.base import SystemPrompt
 from mycoder.providers.registry import create_provider
 from mycoder.tools import ToolContext, default_registry
 from mycoder.tui.select_provider import ProviderSelectScreen
@@ -108,9 +108,13 @@ class MyCoderApp(App[None]):
         self._client = self._client_factory()
         provider = create_provider(cfg, self._client)
         self.provider_config = cfg
+        # Gathered once per session: the environment section never changes afterwards, so
+        # it and the whole history after it keep hitting the prompt cache (ch05 F2).
+        env = gather_environment(self.cwd, __version__, cfg.model)
+        log.info("environment gathered: git=%s", env.git is not None)
         self.agent = Agent(
             provider, default_registry(), ToolContext(self.cwd),
-            system_prompt=build_system_prompt(self.cwd, platform.system()),
+            system=SystemPrompt(build_system_prompt(), env.render()),
         )
         self.status.set_provider(cfg.name, cfg.model)
         self.prompt.focus()

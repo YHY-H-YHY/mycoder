@@ -6,9 +6,10 @@ from rich.text import Text
 from textual.app import App
 from textual.widgets import OptionList
 
+from mycoder import __version__
 from mycoder.agent.loop import CANCELLED_RESULT, Mode
 from mycoder.config import AppConfig
-from mycoder.prompts import EXECUTE_DIRECTIVE, PLAN_MODE_REMINDER
+from mycoder.prompt import EXECUTE_DIRECTIVE, build_system_prompt, plan_reminder
 from mycoder.providers.base import ChatMessage, TextDelta, ThinkingDelta, UsageEvent
 from mycoder.providers.errors import (
     AuthError,
@@ -287,7 +288,7 @@ async def test_scroll_not_forced_when_reading_up(fake_protocol):
     from tests.conftest import FakeProvider
 
     class GatedProvider(FakeProvider):
-        async def stream_chat(self, system, messages, *, thinking, tools=()):
+        async def stream_chat(self, system, messages, *, thinking, tools=(), reminder=""):
             for item in first:
                 yield item
                 await asyncio.sleep(0)
@@ -414,9 +415,9 @@ async def test_plan_then_do(fake_protocol):
         provider = scripted(app, [TextDelta("计划：1. …")], [TextDelta("开始执行")])
         await submit(pilot, "/plan 给项目加日志")
         await wait_idle(pilot)
-        system, messages, _ = provider.requests[0]
+        plan_system, messages, _ = provider.requests[0]
         assert provider.tool_names[0] == ["read_file", "glob", "grep"]
-        assert system.endswith(PLAN_MODE_REMINDER)
+        assert provider.reminders[0] == plan_reminder(1)
         assert messages[-1] == ChatMessage("user", "给项目加日志")
         assert app.query(UserMessage).last().text == "给项目加日志"
 
@@ -426,10 +427,39 @@ async def test_plan_then_do(fake_protocol):
         assert "PLAN" not in plain(app.query_one("#status-mode"))
         system, messages, _ = provider.requests[1]
         assert len(provider.tool_names[1]) == 6
-        assert PLAN_MODE_REMINDER not in system
+        assert system == plan_system  # same system prompt in both modes (cache prefix kept)
+        assert provider.reminders[1] == ""
         assert messages[-1] == ChatMessage("user", EXECUTE_DIRECTIVE)
         assert app.query(UserMessage).last().text == "/do"
         assert [plain(n) for n in app.query(ModeNotice)][-1] == "已切回执行模式"
+
+
+async def test_system_prompt_and_environment_snapshot(fake_protocol, tmp_path):
+    fake_protocol.script[:] = [TextDelta("ok")]
+    app = MyCoderApp(AppConfig([provider_cfg("fake")]), client_factory=DummyClient, cwd=tmp_path)
+    async with app.run_test(size=SIZE) as pilot:
+        await submit(pilot, "第一条")
+        await wait_idle(pilot)
+        (tmp_path / "changed.txt").write_text("x", encoding="utf-8")
+        await submit(pilot, "第二条")
+        await wait_idle(pilot)
+        first, second = (r[0] for r in fake_protocol.providers[0].requests)
+        assert first == second  # gathered once per session, byte-identical afterwards
+        assert first.stable == build_system_prompt()
+        env = first.environment
+        assert f"- 工作目录：{tmp_path}" in env
+        assert f"- 模型：{provider_cfg('fake').model}" in env
+        assert f"- mycoder 版本：{__version__}" in env
+        assert "git：" not in env  # tmp_path is not a git repository
+
+
+async def test_cache_hits_not_shown_in_status_bar(fake_protocol):
+    fake_protocol.script[:] = [TextDelta("ok"), UsageEvent(100, 10, 90)]
+    app = make_app()
+    async with app.run_test(size=SIZE) as pilot:
+        await submit(pilot, "q")
+        await wait_idle(pilot)
+        assert plain(app.query_one("#status-usage")).strip() == "↑100 ↓10"
 
 
 async def test_plan_mode_persists_across_turns(fake_protocol):

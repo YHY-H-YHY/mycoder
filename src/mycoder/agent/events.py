@@ -44,6 +44,7 @@ class ToolFinished:
 class UsageReport:
     input_tokens: int  # usage of one request; the UI keeps the running total
     output_tokens: int
+    cache_hit_tokens: int = 0  # logged and printed by scripts/cache_check.py; not shown in the UI
 
 
 @dataclass(frozen=True)

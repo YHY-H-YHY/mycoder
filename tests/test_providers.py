@@ -5,12 +5,13 @@ import pytest
 
 from mycoder.config import ProviderConfig
 from mycoder.providers import available_protocols, create_provider
-from mycoder.providers.base import ChatMessage, Provider, TextDelta, ThinkingDelta
+from mycoder.providers.base import ChatMessage, Provider, SystemPrompt, TextDelta, ThinkingDelta
 from mycoder.providers.deepseek import DeepSeekProvider
 from mycoder.providers.openai import OpenAIProvider
 from tests.conftest import load_sse, make_client, sse_response
 
 KEY = "sk-test-12345678"
+DEFAULT_SYSTEM = SystemPrompt("系统提示")
 
 
 def test_provider_is_abstract():
@@ -20,7 +21,7 @@ def test_provider_is_abstract():
 
 async def test_subclass_streams_events():
     class Two(Provider):
-        async def stream_chat(self, system, messages, *, thinking, tools=()):
+        async def stream_chat(self, system, messages, *, thinking, tools=(), reminder=""):
             yield TextDelta("a")
             yield TextDelta("b")
 
@@ -28,7 +29,7 @@ async def test_subclass_streams_events():
     async with httpx.AsyncClient() as client:
         p = Two(cfg, client)
         assert p.config is cfg
-        events = [e async for e in p.stream_chat("sys", [ChatMessage("user", "hi")],
+        events = [e async for e in p.stream_chat(SystemPrompt("sys"), [ChatMessage("user", "hi")],
                                                  thinking=False)]
     assert events == [TextDelta("a"), TextDelta("b")]
 
@@ -40,7 +41,8 @@ def test_builtin_protocols_registered():
     assert "anthropic" not in protos
 
 
-async def request_for(protocol: str, thinking: bool, base_url=None, fixture="openai_text"):
+async def request_for(protocol: str, thinking: bool, base_url=None, fixture="openai_text",
+                      system=DEFAULT_SYSTEM):
     cfg = ProviderConfig("p", protocol, "m", KEY, base_url)
     seen = []
 
@@ -50,7 +52,7 @@ async def request_for(protocol: str, thinking: bool, base_url=None, fixture="ope
 
     async with make_client(handler) as client:
         provider = create_provider(cfg, client)
-        events = [e async for e in provider.stream_chat("系统提示", [ChatMessage("user", "x")],
+        events = [e async for e in provider.stream_chat(system, [ChatMessage("user", "x")],
                                                         thinking=thinking)]
     return provider, seen[0], events
 
@@ -80,6 +82,17 @@ async def test_system_prompt_first():
     _, req, _ = await request_for("deepseek", False)
     msgs = json.loads(req.content)["messages"]
     assert msgs[0] == {"role": "system", "content": "系统提示"}
+    assert msgs[1] == {"role": "user", "content": "x"}  # empty environment: not sent
+
+
+@pytest.mark.parametrize("protocol", ["deepseek", "openai"])
+async def test_environment_is_second_system_message(protocol):
+    system = SystemPrompt("稳定", "环境")
+    _, req, _ = await request_for(protocol, False, system=system)
+    msgs = json.loads(req.content)["messages"]
+    assert msgs[:3] == [{"role": "system", "content": "稳定"},
+                        {"role": "system", "content": "环境"},
+                        {"role": "user", "content": "x"}]
 
 
 async def test_deepseek_thinking_param():

@@ -6,6 +6,7 @@ import pytest
 from mycoder.config import ProviderConfig
 from mycoder.providers.base import (
     ChatMessage,
+    SystemPrompt,
     TextDelta,
     ThinkingDelta,
     ToolCall,
@@ -30,7 +31,8 @@ from tests.conftest import load_sse, make_client, sse_response
 SECRET = "sk-secret-1234567890"
 CFG = ProviderConfig("t", "test", "test-model", SECRET, "https://api.example.test/v1")
 MSGS = [ChatMessage("user", "你好")]
-SYSTEM = "你是测试助手"
+SYSTEM_TEXT = "你是测试助手"
+SYSTEM = SystemPrompt(SYSTEM_TEXT)
 
 
 class _TestProvider(OpenAICompatProvider):
@@ -40,15 +42,16 @@ class _TestProvider(OpenAICompatProvider):
         return {"x_think": True}
 
 
-async def collect(provider, thinking=False, system=SYSTEM, msgs=MSGS, tools=()):
-    return [e async for e in provider.stream_chat(system, msgs, thinking=thinking, tools=tools)]
+async def collect(provider, thinking=False, system=SYSTEM, msgs=MSGS, tools=(), reminder=""):
+    return [e async for e in provider.stream_chat(system, msgs, thinking=thinking, tools=tools,
+                                                  reminder=reminder)]
 
 
 async def run(handler, thinking=False, cfg=CFG, system=SYSTEM, msgs=MSGS, tools=(),
-              provider_cls=None):
+              provider_cls=None, reminder=""):
     async with make_client(handler) as client:
         provider = (provider_cls or _TestProvider)(cfg, client)
-        return await collect(provider, thinking, system, msgs, tools)
+        return await collect(provider, thinking, system, msgs, tools, reminder)
 
 
 TOOLS = [
@@ -79,7 +82,7 @@ async def test_request_without_thinking():
     assert body["stream"] is True
     assert body["model"] == "test-model"
     assert body["messages"] == [
-        {"role": "system", "content": SYSTEM},
+        {"role": "system", "content": SYSTEM_TEXT},
         {"role": "user", "content": "你好"},
     ]
     assert req.method == "POST"
@@ -90,7 +93,7 @@ async def test_request_without_thinking():
 
 async def test_empty_system_is_omitted():
     seen, handler = capture()
-    await run(handler, system="")
+    await run(handler, system=SystemPrompt(""))
     assert json.loads(seen[0].content)["messages"] == [{"role": "user", "content": "你好"}]
 
 
@@ -360,3 +363,69 @@ async def test_malformed_usage_counts_as_zero():
     text = _sse({"choices": [], "usage": {"prompt_tokens": "x", "completion_tokens": True}},
                 "[DONE]")
     assert await run(serve(text)) == [UsageEvent(0, 0)]
+
+
+# ---- ch05: system sections, reminder and cache hits ----
+
+TOOL_HISTORY = [
+    ChatMessage("user", "读 a.txt"),
+    ChatMessage("assistant", "", tool_calls=(ToolCall("c1", "read_file", '{"path": "a.txt"}'),)),
+    ChatMessage("tool", "1\thello", tool_call_id="c1"),
+]
+REMINDER = "<system-reminder>\n仍处于计划模式\n</system-reminder>"
+
+
+async def test_reminder_is_last_user_message_after_tool_results():
+    seen, handler = capture()
+    await run(handler, system=SystemPrompt("稳定", "环境"), msgs=TOOL_HISTORY, tools=TOOLS,
+              reminder=REMINDER)
+    msgs = json.loads(seen[0].content)["messages"]
+    assert [m["role"] for m in msgs] == ["system", "system", "user", "assistant", "tool", "user"]
+    assert msgs[-1] == {"role": "user", "content": REMINDER}
+
+
+async def test_no_reminder_appends_nothing():
+    seen, handler = capture()
+    await run(handler, msgs=TOOL_HISTORY, tools=TOOLS)
+    msgs = json.loads(seen[0].content)["messages"]
+    assert msgs[-1]["role"] == "tool"
+
+
+async def test_both_protocols_send_identical_messages_and_tools():
+    bodies = []
+    for cls in (DeepSeekProvider, OpenAIProvider):
+        seen, handler = capture()
+        await run(handler, provider_cls=cls, system=SystemPrompt("稳定", "环境"),
+                  msgs=TOOL_HISTORY, tools=TOOLS, reminder=REMINDER)
+        bodies.append(json.loads(seen[0].content))
+    assert bodies[0]["messages"] == bodies[1]["messages"]
+    assert bodies[0]["tools"] == bodies[1]["tools"]
+
+
+async def test_prefix_is_byte_identical_across_requests():
+    first, h1 = capture()
+    await run(h1, system=SystemPrompt("稳定", "环境"), tools=TOOLS)
+    second, h2 = capture()
+    await run(h2, system=SystemPrompt("稳定", "环境"), msgs=TOOL_HISTORY, tools=TOOLS,
+              reminder=REMINDER)
+    a, b = json.loads(first[0].content), json.loads(second[0].content)
+    assert json.dumps(a["tools"]) == json.dumps(b["tools"])
+    assert a["messages"][:2] == b["messages"][:2]
+
+
+@pytest.mark.parametrize(("usage", "hit"), [
+    ({"prompt_cache_hit_tokens": 8, "prompt_cache_miss_tokens": 2}, 8),
+    ({"prompt_tokens_details": {"cached_tokens": 6}}, 6),
+    ({"prompt_cache_hit_tokens": 8, "prompt_tokens_details": {"cached_tokens": 6}}, 8),
+    ({}, 0),
+    ({"prompt_cache_hit_tokens": None}, 0),
+    ({"prompt_cache_hit_tokens": "8"}, 0),
+    ({"prompt_cache_hit_tokens": True}, 0),
+    ({"prompt_tokens_details": None}, 0),
+    ({"prompt_tokens_details": {"cached_tokens": "6"}}, 0),
+    ({"prompt_tokens_details": []}, 0),
+])
+async def test_cache_hit_parsing(usage, hit):
+    raw = {"prompt_tokens": 10, "completion_tokens": 2, **usage}
+    text = _sse(_text_chunk("a"), {"choices": [], "usage": raw}, "[DONE]")
+    assert await run(serve(text)) == [TextDelta("a"), UsageEvent(10, 2, hit)]

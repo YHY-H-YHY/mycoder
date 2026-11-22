@@ -14,6 +14,7 @@ from mycoder.providers.base import (
     ChatMessage,
     Provider,
     StreamEvent,
+    SystemPrompt,
     TextDelta,
     ThinkingDelta,
     ToolCallsEvent,
@@ -41,10 +42,11 @@ class OpenAICompatProvider(Provider):
 
     def _build_request(
         self,
-        system: str,
+        system: SystemPrompt,
         messages: Sequence[ChatMessage],
         thinking: bool,
         tools: Sequence[ToolSpec] = (),
+        reminder: str = "",
     ) -> tuple[str, dict[str, str], dict[str, Any]]:
         cfg = self.config
         url = f"{self.base_url}/chat/completions"
@@ -54,9 +56,14 @@ class OpenAICompatProvider(Provider):
             "Accept": "text/event-stream",
         }
         wire_messages: list[dict[str, Any]] = []
-        if system:
-            wire_messages.append({"role": "system", "content": system})
+        # Stable section first so the prefix is byte-identical across requests (N1).
+        if system.stable:
+            wire_messages.append({"role": "system", "content": system.stable})
+        if system.environment:
+            wire_messages.append({"role": "system", "content": system.environment})
         wire_messages.extend(_wire_message(m) for m in messages)
+        if reminder:
+            wire_messages.append({"role": "user", "content": reminder})
         body: dict[str, Any] = {
             "model": cfg.model,
             "messages": wire_messages,
@@ -81,13 +88,14 @@ class OpenAICompatProvider(Provider):
 
     async def stream_chat(
         self,
-        system: str,
+        system: SystemPrompt,
         messages: Sequence[ChatMessage],
         *,
         thinking: bool,
         tools: Sequence[ToolSpec] = (),
+        reminder: str = "",
     ) -> AsyncIterator[StreamEvent]:
-        url, headers, body = self._build_request(system, messages, thinking, tools)
+        url, headers, body = self._build_request(system, messages, thinking, tools, reminder)
         secrets = [self.config.api_key]
         started = False
         try:
@@ -139,7 +147,8 @@ class OpenAICompatProvider(Provider):
             raw_usage = chunk.get("usage")
             if isinstance(raw_usage, dict):  # some servers send "usage": null in every chunk
                 usage = UsageEvent(_int(raw_usage.get("prompt_tokens")),
-                                   _int(raw_usage.get("completion_tokens")))
+                                   _int(raw_usage.get("completion_tokens")),
+                                   _cache_hit(raw_usage))
             choices = chunk.get("choices") or []
             if not choices:
                 continue
@@ -179,6 +188,18 @@ def _wire_message(m: ChatMessage) -> dict[str, Any]:
 
 def _int(value: Any) -> int:
     return value if isinstance(value, int) and not isinstance(value, bool) else 0
+
+
+def _cache_hit(raw_usage: dict[str, Any]) -> int:
+    """Prompt-cache hits: DeepSeek's prompt_cache_hit_tokens, else OpenAI's
+    prompt_tokens_details.cached_tokens; 0 when absent or malformed (N6)."""
+    hit = raw_usage.get("prompt_cache_hit_tokens")
+    if isinstance(hit, int) and not isinstance(hit, bool):
+        return hit
+    details = raw_usage.get("prompt_tokens_details")
+    if isinstance(details, dict):
+        return _int(details.get("cached_tokens"))
+    return 0
 
 
 def _describe(exc: Exception, secrets: list[str]) -> str:

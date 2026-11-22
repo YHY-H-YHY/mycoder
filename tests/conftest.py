@@ -64,9 +64,10 @@ class FakeClock:
 
 class FakeProvider(Provider):
     """Plays back a script: events are yielded, exceptions raised, callables called,
-    HANG blocks forever. Records every request it receives as (system, messages, thinking)
-    and the tool names offered with it in ``tool_names``. A script item that is a list is
-    used as the script of one request (request i plays ``script[i]``) when ``per_request``."""
+    HANG blocks forever. Records every request it receives as (system, messages, thinking),
+    the tool names offered with it in ``tool_names`` and its reminder in ``reminders``.
+    A script item that is a list is used as the script of one request (request i plays
+    ``script[i]``) when ``per_request``."""
 
     def __init__(self, config: ProviderConfig, client: Any = None,
                  script: list[Any] | None = None,
@@ -77,11 +78,13 @@ class FakeProvider(Provider):
         self.script_fn = script_fn  # when set, request i plays script_fn(i)
         self.requests: list[tuple[str, list, bool]] = []
         self.tool_names: list[list[str]] = []
+        self.reminders: list[str] = []
 
-    async def stream_chat(self, system, messages, *, thinking, tools=()):
+    async def stream_chat(self, system, messages, *, thinking, tools=(), reminder=""):
         index = len(self.requests)
         self.requests.append((system, list(messages), thinking))
         self.tool_names.append([t.name for t in tools])
+        self.reminders.append(reminder)
         script = self.script
         if self.script_fn is not None:
             script = self.script_fn(index)

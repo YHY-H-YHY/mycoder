@@ -70,7 +70,7 @@ async def test_read_and_answer(fake_protocol, project):
         assert "b.py:1:# TODO: b" in tools[1].content and ".git" not in tools[1].content
         assert provider.tool_names[0] == ["read_file", "write_file", "edit_file", "bash",
                                           "glob", "grep"]
-        assert "当前工作目录：" + str(project) in provider.requests[0][0]
+        assert "- 工作目录：" + str(project) in provider.requests[0][0].environment
 
 
 async def test_edit_ambiguous_then_retry_in_the_same_turn(fake_protocol, project):

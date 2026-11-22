@@ -27,8 +27,8 @@ from mycoder.agent.events import (
 )
 from mycoder.agent.executor import execute_batched
 from mycoder.conversation import Conversation
-from mycoder.prompts import PLAN_MODE_REMINDER
-from mycoder.providers.base import ChatMessage, Provider, ToolCall
+from mycoder.prompt import plan_reminder
+from mycoder.providers.base import ChatMessage, Provider, SystemPrompt, ToolCall
 from mycoder.providers.errors import InternalError, ProviderError
 from mycoder.tools.base import ToolContext, ToolResult
 from mycoder.tools.registry import PreparedCall, ToolRegistry
@@ -104,12 +104,12 @@ class Turn:
 
 class Agent:
     def __init__(self, provider: Provider, registry: ToolRegistry, ctx: ToolContext, *,
-                 system_prompt: str, conversation: Conversation | None = None,
+                 system: SystemPrompt, conversation: Conversation | None = None,
                  clock: Callable[[], float] = time.monotonic) -> None:
         self.provider = provider
         self.registry = registry
         self.ctx = ctx
-        self.system_prompt = system_prompt
+        self.system = system  # the same in every mode and request (ch05 F3)
         self.conversation = conversation or Conversation()
         self._clock = clock
 
@@ -132,9 +132,6 @@ class Agent:
         iterations = 0
         running: tuple[list[PreparedCall], list[ToolResult | None]] | None = None  # tools in flight
         tools = self.registry.specs(read_only=mode is Mode.PLAN)
-        system = self.system_prompt
-        if mode is Mode.PLAN:
-            system += "\n\n" + PLAN_MODE_REMINDER
 
         def end(reason: StopReason) -> None:
             if committed and reason is not StopReason.COMPLETED:
@@ -146,17 +143,21 @@ class Agent:
             for n in range(1, MAX_ITERATIONS + 1):
                 iterations = n
                 emit(IterationStarted(n))
+                # Per-request supplementary message; never added to pending or the history.
+                reminder = plan_reminder(n) if mode is Mode.PLAN else ""
                 reply = await collector.collect(
                     self.provider.stream_chat(
-                        system, self.conversation.snapshot() + pending,
+                        self.system, self.conversation.snapshot() + pending,
                         thinking=self.provider.config.thinking, tools=tools,
+                        reminder=reminder,
                     ),
                     emit,
                 )
                 if reply.usage is not None:
-                    emit(UsageReport(reply.usage.input_tokens, reply.usage.output_tokens))
-                    log.info("iteration %d usage: in=%d out=%d", n,
-                             reply.usage.input_tokens, reply.usage.output_tokens)
+                    u = reply.usage
+                    emit(UsageReport(u.input_tokens, u.output_tokens, u.cache_hit_tokens))
+                    log.info("iteration %d usage: in=%d out=%d cache_hit=%d", n,
+                             u.input_tokens, u.output_tokens, u.cache_hit_tokens)
                 assistant = ChatMessage("assistant", reply.text, tool_calls=reply.calls,
                                         reasoning=reply.reasoning)
                 if not reply.calls:

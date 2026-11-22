@@ -20,7 +20,14 @@ from mycoder.agent.loop import (
     Agent,
     Mode,
 )
-from mycoder.providers.base import ChatMessage, TextDelta, ThinkingDelta, UsageEvent
+from mycoder.prompt import plan_reminder
+from mycoder.providers.base import (
+    ChatMessage,
+    SystemPrompt,
+    TextDelta,
+    ThinkingDelta,
+    UsageEvent,
+)
 from mycoder.providers.errors import InternalError, ServerError, StreamInterruptedError
 from mycoder.tools import ToolContext, ToolRegistry, default_registry
 from tests.conftest import (
@@ -33,7 +40,7 @@ from tests.conftest import (
     run_events,
 )
 
-SYSTEM = "系统提示"
+SYSTEM = SystemPrompt("系统提示", "环境信息")
 
 
 def read_call(id="r1", path="a.txt"):
@@ -47,7 +54,7 @@ def make_agent(tmp_path, script=None, script_fn=None, registry=None, thinking=Fa
     if script and isinstance(script[0], list):
         provider.per_request = True
     agent = Agent(provider, registry or default_registry(), ToolContext(tmp_path),
-                  system_prompt=SYSTEM)
+                  system=SYSTEM)
     return agent, provider
 
 
@@ -349,13 +356,12 @@ async def test_consumer_leaving_early_cancels_the_task(tmp_path):
 # ---- T13: Plan Mode ----
 
 async def test_plan_mode_offers_read_only_tools_and_reminder(tmp_path):
-    from mycoder.prompts import PLAN_MODE_REMINDER
-
     agent, provider = make_agent(tmp_path, [TextDelta("计划：…")])
     await run_events(agent.start_turn("给项目加日志", Mode.PLAN))
     assert provider.tool_names[0] == ["read_file", "glob", "grep"]
-    assert provider.requests[0][0].startswith(SYSTEM)
-    assert provider.requests[0][0].endswith(PLAN_MODE_REMINDER)
+    assert provider.requests[0][0] is SYSTEM  # the system prompt no longer changes with mode
+    assert provider.reminders[0] == plan_reminder(1)
+    assert "<system-reminder>" in provider.reminders[0]
 
 
 async def test_plan_mode_blocks_side_effects(tmp_path):
@@ -372,13 +378,65 @@ async def test_plan_mode_blocks_side_effects(tmp_path):
 
 
 async def test_normal_mode_offers_all_tools(tmp_path):
-    from mycoder.prompts import PLAN_MODE_REMINDER
-
-    agent, provider = make_agent(tmp_path, [TextDelta("ok")])
+    agent, provider = make_agent(tmp_path, [[read_call()], [TextDelta("ok")]])
     await run_events(agent.start_turn("q"))
     assert len(provider.tool_names[0]) == 6
-    assert PLAN_MODE_REMINDER not in provider.requests[0][0]
-    assert provider.requests[0][0] == SYSTEM
+    assert provider.reminders == ["", ""]
+    assert provider.requests[0][0] is SYSTEM
+
+
+# ---- ch05: reminders, system sections, cache hits ----
+
+async def test_plan_reminder_cadence(tmp_path):
+    script = [[read_call(f"r{i}")] for i in range(5)] + [[TextDelta("计划")]]
+    agent, provider = make_agent(tmp_path, script)
+    await run_events(agent.start_turn("q", Mode.PLAN))
+    assert len(provider.requests) == 6
+    full, brief = plan_reminder(1), plan_reminder(2)
+    assert full != brief
+    assert provider.reminders == [full, brief, brief, brief, full, brief]
+
+
+async def test_reminder_never_reaches_history(tmp_path):
+    agent, provider = make_agent(tmp_path, [[read_call()], [TextDelta("计划")]])
+    await run_events(agent.start_turn("q", Mode.PLAN))
+    assert not any("system-reminder" in m.content for m in agent.history)
+    for _, messages, _ in provider.requests:
+        assert not any("system-reminder" in m.content for m in messages)
+    assert_well_formed(agent.history)
+
+
+async def test_same_system_and_tools_every_request(tmp_path):
+    script = [[read_call("r1")], [read_call("r2")], [TextDelta("ok")]]
+    agent, provider = make_agent(tmp_path, script)
+    await run_events(agent.start_turn("q"))
+    provider.script, provider.per_request = [TextDelta("plan")], False
+    await run_events(agent.start_turn("q2", Mode.PLAN))
+    assert all(r[0] is SYSTEM for r in provider.requests)
+    assert provider.tool_names[0] == provider.tool_names[1] == provider.tool_names[2]
+
+
+async def test_cache_hits_passed_through(tmp_path):
+    agent, _ = make_agent(tmp_path, [[read_call(), UsageEvent(10, 1, 7)],
+                                     [TextDelta("ok"), UsageEvent(20, 2)]])
+    events = await run_events(agent.start_turn("q"))
+    assert [e for e in events if isinstance(e, UsageReport)] == [UsageReport(10, 1, 7),
+                                                                  UsageReport(20, 2, 0)]
+
+
+async def test_cancel_then_new_turn_restarts_cadence(tmp_path):
+    agent, provider = make_agent(tmp_path, script_fn=lambda i: (
+        [read_call(f"r{i}")] if i == 0 else [HANG] if i == 1 else [TextDelta("ok")]))
+    turn = agent.start_turn("q", Mode.PLAN)
+    async for ev in turn.events():
+        if isinstance(ev, IterationStarted) and ev.n == 2:
+            await asyncio.sleep(0.01)
+            turn.cancel()
+    await run_events(agent.start_turn("继续", Mode.PLAN))
+    assert provider.reminders == [plan_reminder(1), plan_reminder(2), plan_reminder(1)]
+    last_messages = provider.requests[-1][1]
+    assert last_messages[-1] == ChatMessage("user", "继续")
+    assert_well_formed(last_messages)
 
 
 async def test_normal_mode_runs_writes(tmp_path):
