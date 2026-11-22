@@ -286,7 +286,7 @@ async def test_scroll_not_forced_when_reading_up(fake_protocol):
     from tests.conftest import FakeProvider
 
     class GatedProvider(FakeProvider):
-        async def stream_chat(self, system, messages, *, thinking):
+        async def stream_chat(self, system, messages, *, thinking, tools=()):
             for item in first:
                 yield item
                 await asyncio.sleep(0)

@@ -56,13 +56,13 @@
 **依赖：** T1
 **步骤：**
 1. 实现 `ToolCallAccumulator`：内部 `_slots: dict[int, dict[str, str]]`、`_last: int | None`。
-2. `feed(fragments)`：遍历每个碎片 `frag`（dict）。槽位确定：有 `index` 就用它；没有 `index` 时，`id` 非空且没见过 → 新槽（`max+1`），否则并入 `_last`。`id`、`function.name` 只在槽中还没有值时写入；`function.arguments` 追加拼接。非 dict 的碎片忽略。
+2. `feed(fragments)`：遍历每个碎片 `frag`（dict）。槽位确定：有 `index` 就用它；没有 `index` 时，`id` 非空且没见过 → 新槽（`max+1`），否则并入 `_last`。`function.arguments` 追加拼接；`id`、`function.name` 也追加拼接（spec AC7 允许它们被拆开），但片段与已收集的值完全相同时忽略（有些服务端每个 chunk 都重复完整的 id / name）。非 dict 的碎片忽略。（2026-11-22 修改：原为「只取首个非空值」，与 AC7「名称被拆成多段」冲突）
 3. `has_calls()`：有槽位即为 True。
 4. `result()`：按槽位编号排序，返回 `ToolCall(id or f"call_{idx}", name, arguments or "{}")` 元组。
 5. 测试：
    - 单个调用，参数 JSON 被切成 5 段（切在键名中间、引号中间、转义字符前后），拼出的 arguments 能 `json.loads` 且值正确；
    - 两个调用碎片交错到达（index 0、1、0、1），结果按 index 排序，各自参数正确；
-   - 名称分两段到达时以首个非空值为准；
+   - 名称、id 分两段到达时拼接完整；重复的完整名称、id 不会被拼两遍；
    - 空参数 → `"{}"`；
    - 缺少 index、靠 id 区分的两个调用；
    - 缺少 id → `call_0`；

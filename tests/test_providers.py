@@ -20,7 +20,7 @@ def test_provider_is_abstract():
 
 async def test_subclass_streams_events():
     class Two(Provider):
-        async def stream_chat(self, system, messages, *, thinking):
+        async def stream_chat(self, system, messages, *, thinking, tools=()):
             yield TextDelta("a")
             yield TextDelta("b")
 

@@ -5,7 +5,7 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from collections.abc import AsyncIterator, Sequence
 from dataclasses import dataclass
-from typing import ClassVar, Literal
+from typing import Any, ClassVar, Literal
 
 import httpx
 
@@ -13,9 +13,30 @@ from mycoder.config import ProviderConfig
 
 
 @dataclass(frozen=True)
+class ToolCall:
+    """One tool call requested by the model, fully assembled from the stream."""
+
+    id: str  # protocol-side call id, pairs the call with its result
+    name: str  # tool name, e.g. "read_file"
+    arguments: str  # raw JSON text as streamed (may be invalid; the tool registry validates)
+
+
+@dataclass(frozen=True)
+class ToolSpec:
+    """Protocol-neutral tool definition exported by the tool registry."""
+
+    name: str
+    description: str
+    parameters: dict[str, Any]  # JSON Schema: type/properties/required
+
+
+@dataclass(frozen=True)
 class ChatMessage:
-    role: Literal["user", "assistant"]
+    role: Literal["user", "assistant", "tool"]
     content: str
+    tool_calls: tuple[ToolCall, ...] = ()  # assistant only
+    tool_call_id: str | None = None  # tool only
+    reasoning: str | None = None  # assistant only: thinking text; sent back, never shown
 
 
 @dataclass(frozen=True)
@@ -28,7 +49,14 @@ class TextDelta:
     text: str
 
 
-StreamEvent = ThinkingDelta | TextDelta
+@dataclass(frozen=True)
+class ToolCallsEvent:
+    """All tool calls of one reply, emitted once when the stream completes."""
+
+    calls: tuple[ToolCall, ...]
+
+
+StreamEvent = ThinkingDelta | TextDelta | ToolCallsEvent
 
 
 class Provider(ABC):
@@ -48,10 +76,17 @@ class Provider(ABC):
 
     @abstractmethod
     def stream_chat(
-        self, system: str, messages: Sequence[ChatMessage], *, thinking: bool
+        self,
+        system: str,
+        messages: Sequence[ChatMessage],
+        *,
+        thinking: bool,
+        tools: Sequence[ToolSpec] = (),
     ) -> AsyncIterator[StreamEvent]:
         """Send one streaming request and yield events as they arrive.
 
+        An empty ``tools`` sends no tool definitions. If the model requests tools, a single
+        ToolCallsEvent is yielded after the last text event, when the stream completes.
         Raises a ProviderError subclass on failure. Cancelling the consuming task
         closes the connection.
         """

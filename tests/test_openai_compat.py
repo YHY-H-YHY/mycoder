@@ -4,7 +4,8 @@ import httpx
 import pytest
 
 from mycoder.config import ProviderConfig
-from mycoder.providers.base import ChatMessage, TextDelta, ThinkingDelta
+from mycoder.providers.base import ChatMessage, TextDelta, ThinkingDelta, ToolCall, ToolSpec
+from mycoder.providers.deepseek import DeepSeekProvider
 from mycoder.providers.errors import (
     AuthError,
     BadRequestError,
@@ -14,6 +15,7 @@ from mycoder.providers.errors import (
     ServerError,
     StreamInterruptedError,
 )
+from mycoder.providers.openai import OpenAIProvider
 from mycoder.providers.openai_compat import OpenAICompatProvider
 from tests.conftest import load_sse, make_client, sse_response
 
@@ -30,13 +32,22 @@ class _TestProvider(OpenAICompatProvider):
         return {"x_think": True}
 
 
-async def collect(provider, thinking=False, system=SYSTEM):
-    return [e async for e in provider.stream_chat(system, MSGS, thinking=thinking)]
+async def collect(provider, thinking=False, system=SYSTEM, msgs=MSGS, tools=()):
+    return [e async for e in provider.stream_chat(system, msgs, thinking=thinking, tools=tools)]
 
 
-async def run(handler, thinking=False, cfg=CFG, system=SYSTEM):
+async def run(handler, thinking=False, cfg=CFG, system=SYSTEM, msgs=MSGS, tools=(),
+              provider_cls=None):
     async with make_client(handler) as client:
-        return await collect(_TestProvider(cfg, client), thinking, system)
+        provider = (provider_cls or _TestProvider)(cfg, client)
+        return await collect(provider, thinking, system, msgs, tools)
+
+
+TOOLS = [
+    ToolSpec("read_file", "读文件", {"type": "object", "properties": {"path": {"type": "string"}},
+                                    "required": ["path"]}),
+    ToolSpec("glob", "找文件", {"type": "object", "properties": {}, "required": []}),
+]
 
 
 def capture(fixture="openai_text"):
@@ -93,6 +104,83 @@ async def test_no_double_slash():
     seen, handler = capture()
     await run(handler, cfg=cfg)
     assert str(seen[0].url) == "https://api.example.test/chat/completions"
+
+
+# ---- tools and message wire format (ch03) ----
+
+async def test_tools_are_sent_in_order():
+    seen, handler = capture()
+    await run(handler, tools=TOOLS)
+    assert json.loads(seen[0].content)["tools"] == [
+        {"type": "function", "function": {"name": "read_file", "description": "读文件",
+                                           "parameters": TOOLS[0].parameters}},
+        {"type": "function", "function": {"name": "glob", "description": "找文件",
+                                           "parameters": TOOLS[1].parameters}},
+    ]
+
+
+async def test_no_tools_key_without_tools():
+    seen, handler = capture()
+    await run(handler)
+    assert "tools" not in json.loads(seen[0].content)
+
+
+async def test_tool_history_wire_format():
+    calls = (ToolCall("c1", "read_file", '{"path": "a"}'), ToolCall("c2", "glob", ""))
+    msgs = [
+        ChatMessage("user", "看看"),
+        ChatMessage("assistant", "好的", tool_calls=calls, reasoning="想一想"),
+        ChatMessage("tool", "内容A", tool_call_id="c1"),
+        ChatMessage("tool", "无匹配", tool_call_id="c2"),
+        ChatMessage("assistant", "总结", reasoning="再想"),
+        ChatMessage("user", "继续"),
+    ]
+    seen, handler = capture()
+    await run(handler, msgs=msgs, tools=TOOLS)
+    wire = json.loads(seen[0].content)["messages"]
+    assert wire[1] == {"role": "user", "content": "看看"}
+    assert wire[2] == {
+        "role": "assistant",
+        "content": "好的",
+        "tool_calls": [
+            {"id": "c1", "type": "function",
+             "function": {"name": "read_file", "arguments": '{"path": "a"}'}},
+            {"id": "c2", "type": "function", "function": {"name": "glob", "arguments": "{}"}},
+        ],
+        "reasoning_content": "想一想",
+    }
+    assert wire[3] == {"role": "tool", "tool_call_id": "c1", "content": "内容A"}
+    assert wire[4] == {"role": "tool", "tool_call_id": "c2", "content": "无匹配"}
+    assert wire[5] == {"role": "assistant", "content": "总结", "reasoning_content": "再想"}
+    assert wire[6] == {"role": "user", "content": "继续"}
+
+
+async def test_assistant_with_only_tool_calls_has_null_content():
+    msgs = [ChatMessage("user", "q"),
+            ChatMessage("assistant", "", tool_calls=(ToolCall("c", "glob", "{}"),)),
+            ChatMessage("tool", "r", tool_call_id="c")]
+    seen, handler = capture()
+    await run(handler, msgs=msgs)
+    wire = json.loads(seen[0].content)["messages"]
+    assert wire[2]["content"] is None
+    assert "reasoning_content" not in wire[2]
+
+
+async def test_plain_assistant_without_reasoning_is_unchanged():
+    msgs = [ChatMessage("user", "q"), ChatMessage("assistant", "a"), ChatMessage("user", "q2")]
+    seen, handler = capture()
+    await run(handler, msgs=msgs)
+    assert json.loads(seen[0].content)["messages"][2] == {"role": "assistant", "content": "a"}
+
+
+async def test_both_protocols_send_identical_tools():
+    bodies = []
+    for cls in (DeepSeekProvider, OpenAIProvider):
+        seen, handler = capture()
+        await run(handler, tools=TOOLS, provider_cls=cls)
+        bodies.append(json.loads(seen[0].content)["tools"])
+    assert bodies[0] == bodies[1]
+    assert len(bodies[0]) == 2
 
 
 # ---- stream parsing ----

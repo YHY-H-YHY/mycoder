@@ -7,7 +7,7 @@ from mycoder.providers.base import Provider, TextDelta
 
 
 class MockProvider(Provider):
-    async def stream_chat(self, system, messages, *, thinking):
+    async def stream_chat(self, system, messages, *, thinking, tools=()):
         yield TextDelta("ok")
 
 

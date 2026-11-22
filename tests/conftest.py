@@ -92,7 +92,7 @@ class FakeProvider(Provider):
         self.script = list(script or [])
         self.requests: list[tuple[str, list, bool]] = []
 
-    async def stream_chat(self, system, messages, *, thinking):
+    async def stream_chat(self, system, messages, *, thinking, tools=()):
         self.requests.append((system, list(messages), thinking))
         for item in self.script:
             if item is HANG:

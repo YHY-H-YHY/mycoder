@@ -10,7 +10,15 @@ from typing import Any
 
 import httpx
 
-from mycoder.providers.base import ChatMessage, Provider, StreamEvent, TextDelta, ThinkingDelta
+from mycoder.providers.base import (
+    ChatMessage,
+    Provider,
+    StreamEvent,
+    TextDelta,
+    ThinkingDelta,
+    ToolCallsEvent,
+    ToolSpec,
+)
 from mycoder.providers.errors import (
     NetworkError,
     StreamInterruptedError,
@@ -18,6 +26,7 @@ from mycoder.providers.errors import (
     redact,
 )
 from mycoder.providers.sse import iter_sse
+from mycoder.providers.tool_calls import ToolCallAccumulator
 
 log = logging.getLogger("mycoder.providers")
 
@@ -30,7 +39,11 @@ class OpenAICompatProvider(Provider):
         """Extra request body fields that switch thinking mode on."""
 
     def _build_request(
-        self, system: str, messages: Sequence[ChatMessage], thinking: bool
+        self,
+        system: str,
+        messages: Sequence[ChatMessage],
+        thinking: bool,
+        tools: Sequence[ToolSpec] = (),
     ) -> tuple[str, dict[str, str], dict[str, Any]]:
         cfg = self.config
         url = f"{self.base_url}/chat/completions"
@@ -39,23 +52,40 @@ class OpenAICompatProvider(Provider):
             "Content-Type": "application/json",
             "Accept": "text/event-stream",
         }
-        wire_messages: list[dict[str, str]] = []
+        wire_messages: list[dict[str, Any]] = []
         if system:
             wire_messages.append({"role": "system", "content": system})
-        wire_messages.extend({"role": m.role, "content": m.content} for m in messages)
+        wire_messages.extend(_wire_message(m) for m in messages)
         body: dict[str, Any] = {
             "model": cfg.model,
             "messages": wire_messages,
             "stream": True,
         }
+        if tools:
+            body["tools"] = [
+                {
+                    "type": "function",
+                    "function": {
+                        "name": t.name,
+                        "description": t.description,
+                        "parameters": t.parameters,
+                    },
+                }
+                for t in tools
+            ]
         if thinking:
             body.update(self.thinking_params())
         return url, headers, body
 
     async def stream_chat(
-        self, system: str, messages: Sequence[ChatMessage], *, thinking: bool
+        self,
+        system: str,
+        messages: Sequence[ChatMessage],
+        *,
+        thinking: bool,
+        tools: Sequence[ToolSpec] = (),
     ) -> AsyncIterator[StreamEvent]:
-        url, headers, body = self._build_request(system, messages, thinking)
+        url, headers, body = self._build_request(system, messages, thinking, tools)
         secrets = [self.config.api_key]
         started = False
         try:
@@ -84,8 +114,11 @@ class OpenAICompatProvider(Provider):
     async def _iter_events(
         self, resp: httpx.Response, secrets: list[str]
     ) -> AsyncIterator[StreamEvent]:
+        tool_calls = ToolCallAccumulator()
         async for sse in iter_sse(resp.aiter_lines()):
             if sse.data == "[DONE]":
+                if tool_calls.has_calls():
+                    yield ToolCallsEvent(tool_calls.result())
                 return
             try:
                 chunk = json.loads(sse.data)
@@ -108,7 +141,31 @@ class OpenAICompatProvider(Provider):
             content = delta.get("content")
             if content:
                 yield TextDelta(content)
+            tool_calls.feed(delta.get("tool_calls"))
         raise StreamInterruptedError("连接在回复完成前关闭")
+
+
+def _wire_message(m: ChatMessage) -> dict[str, Any]:
+    if m.role == "tool":
+        return {"role": "tool", "tool_call_id": m.tool_call_id, "content": m.content}
+    if m.role != "assistant":
+        return {"role": m.role, "content": m.content}
+    msg: dict[str, Any] = {"role": "assistant", "content": m.content or None}
+    if m.tool_calls:
+        msg["tool_calls"] = [
+            {
+                "id": c.id,
+                "type": "function",
+                "function": {"name": c.name, "arguments": c.arguments or "{}"},
+            }
+            for c in m.tool_calls
+        ]
+    elif msg["content"] is None:
+        msg["content"] = ""
+    if m.reasoning:
+        # DeepSeek requires the reasoning to be sent back whenever tools are in play.
+        msg["reasoning_content"] = m.reasoning
+    return msg
 
 
 def _describe(exc: Exception, secrets: list[str]) -> str:
