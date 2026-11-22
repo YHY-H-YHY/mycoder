@@ -14,6 +14,7 @@ class ReadFileTool(Tool):
     name = "read_file"
     display_name = "Read"
     key_param = "path"
+    read_only = True
     description = (
         "读取一个 UTF-8 文本文件，返回带行号的内容（格式：行号<TAB>内容）。"
         f"默认从第 1 行开始最多返回 {READ_MAX_LINES} 行；大文件可用 offset 和 limit 分段读取。"

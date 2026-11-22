@@ -56,7 +56,15 @@ class ToolCallsEvent:
     calls: tuple[ToolCall, ...]
 
 
-StreamEvent = ThinkingDelta | TextDelta | ToolCallsEvent
+@dataclass(frozen=True)
+class UsageEvent:
+    """Token usage of one request, emitted at most once, just before the stream completes."""
+
+    input_tokens: int
+    output_tokens: int
+
+
+StreamEvent = ThinkingDelta | TextDelta | ToolCallsEvent | UsageEvent
 
 
 class Provider(ABC):
@@ -87,6 +95,8 @@ class Provider(ABC):
 
         An empty ``tools`` sends no tool definitions. If the model requests tools, a single
         ToolCallsEvent is yielded after the last text event, when the stream completes.
+        If the server reports token usage, one UsageEvent is yielded when the stream
+        completes, before the ToolCallsEvent.
         Raises a ProviderError subclass on failure. Cancelling the consuming task
         closes the connection.
         """

@@ -166,3 +166,26 @@ async def test_execute_cancellation_propagates(ctx):
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task
+
+
+# ---- read-only classification (ch04) ----
+
+def test_read_only_specs_are_the_three_readers():
+    reg = default_registry()
+    assert [s.name for s in reg.specs(read_only=True)] == ["read_file", "glob", "grep"]
+    assert len(reg.specs()) == 6
+
+
+@pytest.mark.parametrize(("name", "arguments", "safe"), [
+    ("read_file", '{"path": "a"}', True),
+    ("glob", '{"pattern": "*"}', True),
+    ("grep", '{"pattern": "x"}', True),
+    ("write_file", '{"path": "a", "content": "x"}', False),
+    ("edit_file", '{"path": "a", "old_string": "x", "new_string": "y"}', False),
+    ("bash", '{"command": "ls"}', False),
+    ("nope", "{}", True),  # unknown: never runs
+    ("write_file", "{not json", True),  # invalid arguments: never runs
+    ("bash", "{}", True),  # missing required argument: never runs
+])
+def test_concurrent_safe(name, arguments, safe):
+    assert default_registry().prepare(call(name, arguments)).concurrent_safe is safe

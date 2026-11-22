@@ -16,6 +16,7 @@ class GlobTool(Tool):
     name = "glob"
     display_name = "Glob"
     key_param = "pattern"
+    read_only = True
     description = (
         "按 glob 模式查找文件，返回文件路径列表（相对于工作目录）。"
         "`*` 匹配文件名中的任意字符，`**` 匹配任意层目录，例如 `**/*.py`、`src/**/test_*.py`；"

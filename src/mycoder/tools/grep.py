@@ -29,6 +29,7 @@ class GrepTool(Tool):
     name = "grep"
     display_name = "Grep"
     key_param = "pattern"
+    read_only = True
     description = (
         "用正则表达式（Python re 语法，区分大小写）逐行搜索文件内容，"
         "返回「路径:行号:该行内容」（路径相对于工作目录）。"

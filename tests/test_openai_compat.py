@@ -4,7 +4,15 @@ import httpx
 import pytest
 
 from mycoder.config import ProviderConfig
-from mycoder.providers.base import ChatMessage, TextDelta, ThinkingDelta, ToolCall, ToolSpec
+from mycoder.providers.base import (
+    ChatMessage,
+    TextDelta,
+    ThinkingDelta,
+    ToolCall,
+    ToolCallsEvent,
+    ToolSpec,
+    UsageEvent,
+)
 from mycoder.providers.deepseek import DeepSeekProvider
 from mycoder.providers.errors import (
     AuthError,
@@ -291,3 +299,64 @@ async def test_key_redacted_in_http_error():
         await run(handler)
     assert SECRET not in str(info.value)
     assert "sk-****7890" in str(info.value)
+
+
+# ---- token usage (ch04) ----
+
+def _sse(*chunks) -> str:
+    return "".join(f"data: {c if isinstance(c, str) else json.dumps(c)}\n\n" for c in chunks)
+
+
+def _text_chunk(text, usage=False):
+    chunk = {"choices": [{"index": 0, "delta": {"content": text}}]}
+    if usage is not False:
+        chunk["usage"] = usage
+    return chunk
+
+
+def _usage_chunk(prompt, completion):
+    return {"choices": [], "usage": {"prompt_tokens": prompt, "completion_tokens": completion}}
+
+
+def serve(text):
+    def handler(request):
+        return sse_response(text)
+
+    return handler
+
+
+@pytest.mark.parametrize("cls", [DeepSeekProvider, OpenAIProvider])
+async def test_request_enables_stream_usage(cls):
+    seen, handler = capture()
+    await run(handler, provider_cls=cls)
+    assert json.loads(seen[0].content)["stream_options"] == {"include_usage": True}
+
+
+async def test_usage_event_at_end_of_stream():
+    text = _sse(_text_chunk("hi"), _usage_chunk(12, 5), "[DONE]")
+    assert await run(serve(text)) == [TextDelta("hi"), UsageEvent(12, 5)]
+
+
+async def test_usage_comes_before_tool_calls():
+    calls = {"choices": [{"index": 0, "delta": {"tool_calls": [
+        {"index": 0, "id": "c1", "function": {"name": "glob", "arguments": "{}"}}]}}]}
+    text = _sse(calls, _usage_chunk(30, 7), "[DONE]")
+    events = await run(serve(text))
+    assert events == [UsageEvent(30, 7), ToolCallsEvent((ToolCall("c1", "glob", "{}"),))]
+
+
+async def test_null_usage_in_every_chunk_keeps_last_real_value():
+    text = _sse(_text_chunk("a", None), _text_chunk("b", None), _usage_chunk(3, 2), "[DONE]")
+    events = await run(serve(text))
+    assert [e for e in events if isinstance(e, UsageEvent)] == [UsageEvent(3, 2)]
+
+
+async def test_no_usage_reported():
+    text = _sse(_text_chunk("a"), "[DONE]")
+    assert await run(serve(text)) == [TextDelta("a")]
+
+
+async def test_malformed_usage_counts_as_zero():
+    text = _sse({"choices": [], "usage": {"prompt_tokens": "x", "completion_tokens": True}},
+                "[DONE]")
+    assert await run(serve(text)) == [UsageEvent(0, 0)]

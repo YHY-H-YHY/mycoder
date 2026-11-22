@@ -34,6 +34,11 @@ class PreparedCall:
     def label(self) -> str:
         return f"{self.display_name}({self.key_arg})"
 
+    @property
+    def concurrent_safe(self) -> bool:
+        """Read-only tools, and calls that already failed preparation (they never run)."""
+        return self.error is not None or (self.tool is not None and self.tool.read_only)
+
 
 class ToolRegistry:
     def __init__(self) -> None:
@@ -50,8 +55,9 @@ class ToolRegistry:
     def names(self) -> list[str]:
         return list(self._tools)
 
-    def specs(self) -> list[ToolSpec]:
-        return [t.spec() for t in self._tools.values()]
+    def specs(self, *, read_only: bool = False) -> list[ToolSpec]:
+        """Tool specs in registration order; ``read_only=True`` keeps only read-only tools."""
+        return [t.spec() for t in self._tools.values() if t.read_only or not read_only]
 
     def prepare(self, call: ToolCall) -> PreparedCall:
         """Parse and validate a call without running it. Problems become ``error``."""

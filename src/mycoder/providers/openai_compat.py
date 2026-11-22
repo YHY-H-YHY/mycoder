@@ -18,6 +18,7 @@ from mycoder.providers.base import (
     ThinkingDelta,
     ToolCallsEvent,
     ToolSpec,
+    UsageEvent,
 )
 from mycoder.providers.errors import (
     NetworkError,
@@ -60,6 +61,7 @@ class OpenAICompatProvider(Provider):
             "model": cfg.model,
             "messages": wire_messages,
             "stream": True,
+            "stream_options": {"include_usage": True},  # usage arrives in a final chunk
         }
         if tools:
             body["tools"] = [
@@ -115,8 +117,11 @@ class OpenAICompatProvider(Provider):
         self, resp: httpx.Response, secrets: list[str]
     ) -> AsyncIterator[StreamEvent]:
         tool_calls = ToolCallAccumulator()
+        usage: UsageEvent | None = None
         async for sse in iter_sse(resp.aiter_lines()):
             if sse.data == "[DONE]":
+                if usage is not None:
+                    yield usage
                 if tool_calls.has_calls():
                     yield ToolCallsEvent(tool_calls.result())
                 return
@@ -131,6 +136,10 @@ class OpenAICompatProvider(Provider):
             if error:
                 message = error.get("message") if isinstance(error, dict) else str(error)
                 raise StreamInterruptedError(redact(str(message), secrets))
+            raw_usage = chunk.get("usage")
+            if isinstance(raw_usage, dict):  # some servers send "usage": null in every chunk
+                usage = UsageEvent(_int(raw_usage.get("prompt_tokens")),
+                                   _int(raw_usage.get("completion_tokens")))
             choices = chunk.get("choices") or []
             if not choices:
                 continue
@@ -166,6 +175,10 @@ def _wire_message(m: ChatMessage) -> dict[str, Any]:
         # DeepSeek requires the reasoning to be sent back whenever tools are in play.
         msg["reasoning_content"] = m.reasoning
     return msg
+
+
+def _int(value: Any) -> int:
+    return value if isinstance(value, int) and not isinstance(value, bool) else 0
 
 
 def _describe(exc: Exception, secrets: list[str]) -> str:

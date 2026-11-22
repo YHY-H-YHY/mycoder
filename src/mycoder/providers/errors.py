@@ -64,6 +64,11 @@ class StreamInterruptedError(ProviderError):
     hint = "可以重新发送"
 
 
+class InternalError(ProviderError):
+    title = "内部错误"
+    hint = "这是 mycoder 的缺陷，可以重新发送；详情见日志"
+
+
 def _extract_message(body: str) -> str:
     try:
         data = json.loads(body)

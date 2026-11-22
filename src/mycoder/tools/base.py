@@ -42,6 +42,8 @@ class Tool(ABC):
     parameters: ClassVar[dict[str, Any]]  # JSON Schema
     key_param: ClassVar[str]  # argument shown in "● Read(...)"
     timeout: ClassVar[float] = DEFAULT_TOOL_TIMEOUT
+    # No side effects: may run concurrently with other read-only calls and in Plan Mode.
+    read_only: ClassVar[bool] = False
 
     def spec(self) -> ToolSpec:
         return ToolSpec(self.name, self.description, self.parameters)
