@@ -27,8 +27,10 @@ async def test_offline_full_flow(fake_protocol):
         await submit(pilot, "改成打印我的名字")
         await wait_idle(pilot)
         _, messages, _ = fake_protocol.requests[-1]
+        # ch03: reasoning is kept in history (DeepSeek requires it back with tools), not shown
         assert messages[:2] == [ChatMessage("user", "我叫小明，写 hello world"),
-                                ChatMessage("assistant", "```python\nprint('hi')\n```")]
+                                ChatMessage("assistant", "```python\nprint('hi')\n```",
+                                            reasoning="想一想")]
 
         fake_protocol.script[:] = [NetworkError("连接失败")]
         await submit(pilot, "这一轮会失败")

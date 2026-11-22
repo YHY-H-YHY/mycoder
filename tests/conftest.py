@@ -72,6 +72,15 @@ class FakeView:
     def text(self, delta: str) -> None:
         self.calls.append(("text", delta))
 
+    def tool_started(self, call_id: str, display_name: str, key_arg: str) -> None:
+        self.calls.append(("tool_started", call_id, display_name, key_arg))
+
+    def tool_finished(self, call_id: str, result) -> None:
+        self.calls.append(("tool_finished", call_id, result))
+
+    def tools_skipped(self, labels: list[str]) -> None:
+        self.calls.append(("tools_skipped", list(labels)))
+
     def finished(self, elapsed: float) -> None:
         self.calls.append(("finished", elapsed))
 
@@ -84,17 +93,26 @@ class FakeView:
 
 class FakeProvider(Provider):
     """Plays back a script: events are yielded, exceptions raised, callables called,
-    HANG blocks forever. Records every request it receives as (system, messages, thinking)."""
+    HANG blocks forever. Records every request it receives as (system, messages, thinking)
+    and the tool names offered with it in ``tool_names``. A script item that is a list is
+    used as the script of one request (request i plays ``script[i]``) when ``per_request``."""
 
     def __init__(self, config: ProviderConfig, client: Any = None,
                  script: list[Any] | None = None) -> None:
         super().__init__(config, client)
         self.script = list(script or [])
+        self.per_request = False
         self.requests: list[tuple[str, list, bool]] = []
+        self.tool_names: list[list[str]] = []
 
     async def stream_chat(self, system, messages, *, thinking, tools=()):
+        index = len(self.requests)
         self.requests.append((system, list(messages), thinking))
-        for item in self.script:
+        self.tool_names.append([t.name for t in tools])
+        script = self.script
+        if self.per_request:
+            script = script[index] if index < len(script) else []
+        for item in script:
             if item is HANG:
                 await asyncio.Event().wait()
             elif isinstance(item, BaseException):

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import platform
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -14,9 +15,11 @@ from textual.containers import Horizontal, VerticalScroll
 from textual.widgets import Static
 
 from mycoder import __version__
+from mycoder.agent import Agent
 from mycoder.config import AppConfig, ProviderConfig
-from mycoder.conversation import Conversation
+from mycoder.prompts import build_system_prompt
 from mycoder.providers.registry import create_provider
+from mycoder.tools import ToolContext, default_registry
 from mycoder.tui.select_provider import ProviderSelectScreen
 from mycoder.tui.widgets import (
     AssistantMessage,
@@ -51,7 +54,7 @@ class MyCoderApp(App[None]):
         self._client: Any = None
         self.cwd = cwd or Path.cwd()
         self.provider_config: ProviderConfig | None = None
-        self.conversation: Conversation | None = None
+        self.agent: Agent | None = None
         self.busy = False
 
     # ---- layout ----
@@ -88,7 +91,10 @@ class MyCoderApp(App[None]):
         self._client = self._client_factory()
         provider = create_provider(cfg, self._client)
         self.provider_config = cfg
-        self.conversation = Conversation(provider)
+        self.agent = Agent(
+            provider, default_registry(), ToolContext(self.cwd),
+            system_prompt=build_system_prompt(self.cwd, platform.system()),
+        )
         self.query_one(StatusBar).set_provider(cfg.name, cfg.model)
         self.prompt.focus()
         log.info("provider active: %s (%s, %s)", cfg.name, cfg.protocol, cfg.model)
@@ -102,7 +108,7 @@ class MyCoderApp(App[None]):
     def on_prompt_input_submitted(self, message: PromptInput.Submitted) -> None:
         message.stop()
         text = message.text
-        if self.busy or self.conversation is None:
+        if self.busy or self.agent is None:
             self.prompt.text = text  # the box cleared itself; give the text back
             self.prompt.move_cursor(self.prompt.document.end)
             return
@@ -122,8 +128,8 @@ class MyCoderApp(App[None]):
 
     async def _turn(self, text: str, view: AssistantMessage) -> None:
         try:
-            assert self.conversation is not None
-            await self.conversation.run_turn(text, view)
+            assert self.agent is not None
+            await self.agent.run_turn(text, view)
         finally:
             self.busy = False
 

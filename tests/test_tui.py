@@ -111,7 +111,7 @@ async def test_single_provider_starts_directly(fake_protocol):
     async with app.run_test(size=SIZE) as pilot:
         await pilot.pause()
         assert not isinstance(app.screen, ProviderSelectScreen)
-        assert app.conversation is not None
+        assert app.agent is not None
         bar = app.query_one(StatusBar)
         assert plain(bar.query_one("#status-provider")) == "solo"
         assert plain(bar.query_one("#status-model")) == "solo-model"
@@ -124,7 +124,7 @@ async def test_multiple_providers_pick(fake_protocol):
     async with app.run_test(size=SIZE) as pilot:
         await pilot.pause()
         assert isinstance(app.screen, ProviderSelectScreen)
-        assert app.conversation is None
+        assert app.agent is None
         await pilot.press("down", "enter")
         await pilot.pause()
         assert not isinstance(app.screen, ProviderSelectScreen)
@@ -298,7 +298,7 @@ async def test_scroll_not_forced_when_reading_up(fake_protocol):
     app = make_app()
     async with app.run_test(size=SIZE) as pilot:
         await pilot.pause()
-        app.conversation.provider = GatedProvider(app.conversation.provider.config)
+        app.agent.provider = GatedProvider(app.agent.provider.config)
         await submit(pilot, "长回复")
         view = app.query_one(AssistantMessage)
         await wait_for(pilot, lambda: view.buffer.count("第") == 60)
