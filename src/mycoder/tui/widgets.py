@@ -346,6 +346,28 @@ class PromptInput(TextArea):
             **kwargs,
         )
 
+    # Textual bug: with soft_wrap on, undoing a multi-line edit (e.g. a paste) can compute
+    # the cursor offset against the stale wrapped document and raise ValueError, which
+    # crashes the whole app. The document itself is already updated at that point, so we
+    # only need to rebuild the wrap data and put the cursor somewhere valid.
+
+    def undo(self) -> None:
+        try:
+            super().undo()
+        except ValueError:
+            self._recover_after_history_error()
+
+    def redo(self) -> None:
+        try:
+            super().redo()
+        except ValueError:
+            self._recover_after_history_error()
+
+    def _recover_after_history_error(self) -> None:
+        self.history.clear()
+        self._rewrap_and_refresh_virtual_size()
+        self.move_cursor(self.document.end)
+
     async def _on_key(self, event: events.Key) -> None:
         if event.key == "enter":
             event.stop()

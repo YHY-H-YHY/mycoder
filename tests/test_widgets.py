@@ -249,6 +249,27 @@ async def test_blank_not_submitted():
         assert app.submitted == []
 
 
+async def test_undo_after_multiline_paste_does_not_crash():
+    from textual import events
+
+    box = PromptInput()
+    app = Harness(box)
+    async with app.run_test() as pilot:
+        box.focus()
+        box.post_message(events.Paste("C:\\Users> uv tool install .\n" + "x" * 40 + "\n" * 12))
+        await pilot.pause()
+        for _ in range(3):
+            await pilot.press("ctrl+z")
+            await pilot.pause()
+        await pilot.press("ctrl+y")
+        await pilot.pause()
+        assert app.is_running
+        box.text = ""
+        await pilot.press("o", "k", "enter")
+        await pilot.pause()
+        assert app.submitted == ["ok"]
+
+
 async def test_placeholder():
     box = PromptInput()
     async with Harness(box).run_test():

@@ -25,7 +25,7 @@
 - [x] lint 无错误（验证：`python -m ruff check src tests`）【自动】
 - [x] 离线环境下测试全部通过（AC16）（验证：把 `HTTP_PROXY`、`HTTPS_PROXY`、`ALL_PROXY` 指向 `http://127.0.0.1:9` 后执行 `python -m pytest -q`，0 failed）【自动】
 - [x] 没有新增厂商 SDK 依赖，仍只支持 deepseek 和 openai 两种协议（验证：查看 `pyproject.toml` 的 dependencies；配置中 protocol 写成 `anthropic` 时启动报错并列出 `deepseek, openai`）【自动】
-- [ ] 全局命令可用（验证：在任意目录执行 `mycoder --version`）【手动】
+- [x] 全局命令可用（验证：在任意目录执行 `mycoder --version`）【手动】
 
 ## 工具注册与请求（F1、F3）
 
