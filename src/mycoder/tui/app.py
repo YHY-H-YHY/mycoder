@@ -16,6 +16,7 @@ from textual.widgets import Static
 from mycoder import __version__
 from mycoder.agent import Agent, Mode, Turn, UsageReport
 from mycoder.config import AppConfig, ProviderConfig
+from mycoder.permission import PermissionEngine
 from mycoder.prompt import EXECUTE_DIRECTIVE, build_system_prompt, gather_environment
 from mycoder.providers.base import SystemPrompt
 from mycoder.providers.registry import create_provider
@@ -37,7 +38,7 @@ EXIT_COMMAND = "/exit"
 PLAN_COMMAND = "/plan"
 DO_COMMAND = "/do"
 PLAN_NOTICE = "已进入计划模式：只开放只读工具，输入 /do 开始执行"
-DO_NOTICE = "已切回执行模式"
+DO_NOTICE = "已切回 default 模式"
 
 
 class MyCoderApp(App[None]):
@@ -55,6 +56,7 @@ class MyCoderApp(App[None]):
         *,
         client_factory: Callable[[], Any] = httpx.AsyncClient,
         cwd: Path | None = None,
+        permissions: PermissionEngine | None = None,
     ) -> None:
         super().__init__()
         self.config = config
@@ -64,7 +66,8 @@ class MyCoderApp(App[None]):
         self.provider_config: ProviderConfig | None = None
         self.agent: Agent | None = None
         self.turn: Turn | None = None  # the running turn, if any
-        self.mode = Mode.NORMAL
+        self.permissions = permissions or PermissionEngine.load(self.cwd)
+        self.mode = self.permissions.start_mode
 
     @property
     def busy(self) -> bool:
@@ -115,6 +118,7 @@ class MyCoderApp(App[None]):
         self.agent = Agent(
             provider, default_registry(), ToolContext(self.cwd),
             system=SystemPrompt(build_system_prompt(), env.render()),
+            permissions=self.permissions,
         )
         self.status.set_provider(cfg.name, cfg.model)
         self.prompt.focus()
@@ -164,7 +168,7 @@ class MyCoderApp(App[None]):
                 self._start_turn(task, task)
             return
         if command == DO_COMMAND:
-            self._set_mode(Mode.NORMAL, DO_NOTICE)
+            self._set_mode(Mode.DEFAULT, DO_NOTICE)
             self._start_turn(EXECUTE_DIRECTIVE, DO_COMMAND)
             return
         self._start_turn(text, text)

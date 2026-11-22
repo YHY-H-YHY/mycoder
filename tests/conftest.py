@@ -130,8 +130,42 @@ def calls_event(*items: tuple[str, str, str]):
     return ToolCallsEvent(tuple(ToolCall(i, n, a) for i, n, a in items))
 
 
-async def run_events(turn) -> list:
-    return [ev async for ev in turn.events()]
+async def run_events(turn, answer=None, timeout: float = 10.0) -> list:
+    """All events of a turn. ``answer`` (a Choice, or a callable taking the event and
+    returning one) answers approval prompts; an unexpected prompt fails the test instead
+    of hanging it."""
+    from mycoder.agent import ApprovalRequested
+
+    async def collect() -> list:
+        out = []
+        async for ev in turn.events():
+            out.append(ev)
+            if isinstance(ev, ApprovalRequested):
+                if answer is None:
+                    turn.cancel()
+                    raise AssertionError(f"unexpected approval for {ev.display_name}")
+                choice = answer(ev) if callable(answer) else answer
+                ev.future.set_result(choice)
+        return out
+
+    return await asyncio.wait_for(collect(), timeout)
+
+
+def engine_for(root: Path, home: Path | None = None):
+    """A permission engine for project ``root`` that ignores the real ~/.mycoder."""
+    from mycoder.permission import PermissionEngine
+
+    return PermissionEngine.load(root, home=home or (root.parent / f"{root.name}-home"))
+
+
+def bypass_engine(root: Path):
+    """An engine with no settings files that starts in bypassPermissions mode: for the
+    ch02-ch05 app tests, which are not about permissions."""
+    from mycoder.permission import Mode, PermissionEngine
+    from mycoder.permission.settings import LoadedSettings
+
+    return PermissionEngine(root, [LoadedSettings("local", root / "none.yaml",
+                                                  default_mode=Mode.BYPASS)])
 
 
 def kinds(events) -> list[str]:

@@ -9,7 +9,7 @@ from mycoder.providers.base import ChatMessage, TextDelta, ThinkingDelta, ToolCa
 from mycoder.providers.errors import ServerError
 from mycoder.tui.app import MyCoderApp
 from mycoder.tui.widgets import AssistantMessage, StopNotice
-from tests.conftest import provider_cfg
+from tests.conftest import bypass_engine, provider_cfg
 from tests.test_tui import SIZE, DummyClient, plain, submit, wait_idle
 
 
@@ -30,7 +30,8 @@ def project(tmp_path):
 
 
 def make_app(cwd):
-    return MyCoderApp(AppConfig([provider_cfg("fake")]), client_factory=DummyClient, cwd=cwd)
+    return MyCoderApp(AppConfig([provider_cfg("fake")]), client_factory=DummyClient, cwd=cwd,
+                     permissions=bypass_engine(cwd))
 
 
 async def start(pilot, script):

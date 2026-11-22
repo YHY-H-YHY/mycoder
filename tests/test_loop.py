@@ -35,12 +35,20 @@ from tests.conftest import (
     FakeProvider,
     FakeTool,
     calls_event,
+    engine_for,
     kinds,
     provider_cfg,
     run_events,
 )
 
 SYSTEM = SystemPrompt("系统提示", "环境信息")
+
+
+class BypassAgent(Agent):
+    """The ch04/ch05 loop tests are not about permissions: run them in bypass mode."""
+
+    def start_turn(self, user_text, mode=Mode.BYPASS):
+        return super().start_turn(user_text, mode)
 
 
 def read_call(id="r1", path="a.txt"):
@@ -53,8 +61,8 @@ def make_agent(tmp_path, script=None, script_fn=None, registry=None, thinking=Fa
                             script_fn=script_fn)
     if script and isinstance(script[0], list):
         provider.per_request = True
-    agent = Agent(provider, registry or default_registry(), ToolContext(tmp_path),
-                  system=SYSTEM)
+    agent = BypassAgent(provider, registry or default_registry(), ToolContext(tmp_path),
+                        system=SYSTEM, permissions=engine_for(tmp_path))
     return agent, provider
 
 
@@ -439,10 +447,10 @@ async def test_cancel_then_new_turn_restarts_cadence(tmp_path):
     assert_well_formed(last_messages)
 
 
-async def test_normal_mode_runs_writes(tmp_path):
+async def test_accept_edits_mode_runs_writes(tmp_path):
     write = [calls_event(("w", "write_file", '{"path": "new.txt", "content": "x"}'))]
     agent, _ = make_agent(tmp_path, [write, [TextDelta("done")]])
-    await run_events(agent.start_turn("q", Mode.NORMAL))
+    await run_events(agent.start_turn("q", Mode.ACCEPT_EDITS))
     assert (tmp_path / "new.txt").read_text(encoding="utf-8") == "x"
 
 

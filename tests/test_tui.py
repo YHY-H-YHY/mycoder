@@ -31,7 +31,7 @@ from mycoder.tui.widgets import (
     StopNotice,
     UserMessage,
 )
-from tests.conftest import HANG, calls_event, provider_cfg
+from tests.conftest import HANG, bypass_engine, calls_event, provider_cfg
 
 SIZE = (100, 40)
 CWD = Path("D:/work/demo")
@@ -46,7 +46,8 @@ class DummyClient:
 
 def make_app(*names: str) -> MyCoderApp:
     config = AppConfig([provider_cfg(n) for n in (names or ("fake",))])
-    return MyCoderApp(config, client_factory=DummyClient, cwd=CWD)
+    return MyCoderApp(config, client_factory=DummyClient, cwd=CWD,
+                     permissions=bypass_engine(CWD))
 
 
 def plain(widget) -> str:
@@ -373,7 +374,8 @@ async def test_escape_stops_a_long_command(fake_protocol, tmp_path):
     import time
 
     command = "Start-Sleep 30" if sys.platform == "win32" else "sleep 30"
-    app = MyCoderApp(AppConfig([provider_cfg("fake")]), client_factory=DummyClient, cwd=tmp_path)
+    app = MyCoderApp(AppConfig([provider_cfg("fake")]), client_factory=DummyClient, cwd=tmp_path,
+                     permissions=bypass_engine(tmp_path))
     async with app.run_test(size=SIZE) as pilot:
         await pilot.pause()
         scripted(app, [calls_event(("b1", "bash", f'{{"command": "{command}"}}'))],
@@ -423,7 +425,7 @@ async def test_plan_then_do(fake_protocol):
 
         await submit(pilot, "/do")
         await wait_idle(pilot)
-        assert app.mode is Mode.NORMAL
+        assert app.mode is Mode.DEFAULT
         assert "PLAN" not in plain(app.query_one("#status-mode"))
         system, messages, _ = provider.requests[1]
         assert len(provider.tool_names[1]) == 6
@@ -431,12 +433,13 @@ async def test_plan_then_do(fake_protocol):
         assert provider.reminders[1] == ""
         assert messages[-1] == ChatMessage("user", EXECUTE_DIRECTIVE)
         assert app.query(UserMessage).last().text == "/do"
-        assert [plain(n) for n in app.query(ModeNotice)][-1] == "已切回执行模式"
+        assert [plain(n) for n in app.query(ModeNotice)][-1] == "已切回 default 模式"
 
 
 async def test_system_prompt_and_environment_snapshot(fake_protocol, tmp_path):
     fake_protocol.script[:] = [TextDelta("ok")]
-    app = MyCoderApp(AppConfig([provider_cfg("fake")]), client_factory=DummyClient, cwd=tmp_path)
+    app = MyCoderApp(AppConfig([provider_cfg("fake")]), client_factory=DummyClient, cwd=tmp_path,
+                     permissions=bypass_engine(tmp_path))
     async with app.run_test(size=SIZE) as pilot:
         await submit(pilot, "第一条")
         await wait_idle(pilot)
@@ -482,7 +485,7 @@ async def test_plan_rejected_while_busy(fake_protocol):
         await submit(pilot, "q")
         assert app.busy
         await submit(pilot, "/plan")
-        assert app.mode is Mode.NORMAL
+        assert app.mode is Mode.BYPASS
         assert app.prompt.text == "/plan"
         assert not app.query(ModeNotice)
 
@@ -491,7 +494,8 @@ async def test_plan_rejected_while_busy(fake_protocol):
 
 async def test_usage_accumulates_in_status_bar(fake_protocol, tmp_path):
     (tmp_path / "a.txt").write_text("x\n", encoding="utf-8")
-    app = MyCoderApp(AppConfig([provider_cfg("fake")]), client_factory=DummyClient, cwd=tmp_path)
+    app = MyCoderApp(AppConfig([provider_cfg("fake")]), client_factory=DummyClient, cwd=tmp_path,
+                     permissions=bypass_engine(tmp_path))
     async with app.run_test(size=SIZE) as pilot:
         await pilot.pause()
         scripted(app, [calls_event(("r", "read_file", '{"path": "a.txt"}')), UsageEvent(100, 10)],
@@ -507,7 +511,8 @@ async def test_usage_accumulates_in_status_bar(fake_protocol, tmp_path):
 
 async def test_timer_shows_iteration_number(fake_protocol, tmp_path):
     (tmp_path / "a.txt").write_text("x\n", encoding="utf-8")
-    app = MyCoderApp(AppConfig([provider_cfg("fake")]), client_factory=DummyClient, cwd=tmp_path)
+    app = MyCoderApp(AppConfig([provider_cfg("fake")]), client_factory=DummyClient, cwd=tmp_path,
+                     permissions=bypass_engine(tmp_path))
     async with app.run_test(size=SIZE) as pilot:
         await pilot.pause()
         provider = scripted(app, [calls_event(("r", "read_file", '{"path": "a.txt"}'))],
@@ -525,7 +530,8 @@ async def test_concurrent_tool_lines_keep_call_order(fake_protocol, tmp_path):
     from mycoder.tools import ToolRegistry
     from tests.conftest import FakeTool
 
-    app = MyCoderApp(AppConfig([provider_cfg("fake")]), client_factory=DummyClient, cwd=tmp_path)
+    app = MyCoderApp(AppConfig([provider_cfg("fake")]), client_factory=DummyClient, cwd=tmp_path,
+                     permissions=bypass_engine(tmp_path))
     async with app.run_test(size=SIZE) as pilot:
         await pilot.pause()
         reg = ToolRegistry()

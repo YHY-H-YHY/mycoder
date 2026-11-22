@@ -13,11 +13,11 @@ import dataclasses
 import logging
 import time
 from collections.abc import AsyncIterator, Callable
-from enum import Enum
 
 from mycoder.agent import collector
 from mycoder.agent.events import (
     AgentEvent,
+    ApprovalRequested,
     IterationStarted,
     StopReason,
     ToolFinished,
@@ -27,6 +27,7 @@ from mycoder.agent.events import (
 )
 from mycoder.agent.executor import execute_batched
 from mycoder.conversation import Conversation
+from mycoder.permission import Choice, Decision, Mode, PermissionEngine, Verdict
 from mycoder.prompt import plan_reminder
 from mycoder.providers.base import ChatMessage, Provider, SystemPrompt, ToolCall
 from mycoder.providers.errors import InternalError, ProviderError
@@ -49,11 +50,7 @@ HISTORY_NOTES = {
 CANCELLED_RESULT = "已取消：用户在工具完成前取消了本次任务"
 PLAN_BLOCKED = ("计划模式下不可用：{name} 会产生副作用。请只用只读工具调研并给出计划，"
                 "用户输入 /do 后再执行。")
-
-
-class Mode(Enum):
-    NORMAL = "normal"
-    PLAN = "plan"
+DETAIL_MAX = 500  # characters of a command shown in the approval prompt
 
 
 class Turn:
@@ -104,11 +101,13 @@ class Turn:
 
 class Agent:
     def __init__(self, provider: Provider, registry: ToolRegistry, ctx: ToolContext, *,
-                 system: SystemPrompt, conversation: Conversation | None = None,
+                 system: SystemPrompt, permissions: PermissionEngine,
+                 conversation: Conversation | None = None,
                  clock: Callable[[], float] = time.monotonic) -> None:
         self.provider = provider
         self.registry = registry
         self.ctx = ctx
+        self.permissions = permissions
         self.system = system  # the same in every mode and request (ch05 F3)
         self.conversation = conversation or Conversation()
         self._clock = clock
@@ -117,7 +116,7 @@ class Agent:
     def history(self) -> list[ChatMessage]:
         return self.conversation.history
 
-    def start_turn(self, user_text: str, mode: Mode = Mode.NORMAL) -> Turn:
+    def start_turn(self, user_text: str, mode: Mode = Mode.DEFAULT) -> Turn:
         """Start the loop in a background task and return its handle."""
         queue: asyncio.Queue[AgentEvent] = asyncio.Queue()
         task = asyncio.create_task(self._run(user_text, mode, queue.put_nowait))
@@ -165,11 +164,18 @@ class Agent:
                     end(StopReason.COMPLETED)
                     return
 
-                prepared = [self._prepare(call, mode) for call in reply.calls]
+                prepared, asks = self._gate(
+                    [self._prepare(call, mode) for call in reply.calls], mode)
                 pending.append(assistant)
                 results: list[ToolResult | None] = [None] * len(prepared)
                 running = (prepared, results)
-                await execute_batched(prepared, self.registry, self.ctx, emit, results)
+
+                async def approve(index: int, verdict: Verdict,
+                                  batch: list[PreparedCall] = prepared) -> Choice:
+                    return await self._approve(batch[index], verdict, emit)
+
+                await execute_batched(prepared, self.registry, self.ctx, emit, results,
+                                      asks=asks, approve=approve)
                 running = None
                 self.conversation.commit(pending + _tool_messages(prepared, results))
                 pending = []
@@ -210,6 +216,55 @@ class Agent:
             blocked = ToolResult.error(PLAN_BLOCKED.format(name=call.name))
             return dataclasses.replace(prepared, error=blocked)
         return prepared
+
+    def _gate(self, prepared: list[PreparedCall], mode: Mode
+              ) -> tuple[list[PreparedCall], list[Verdict | None]]:
+        """Permission layers 1-4 for every call that would run (ch06 F6).
+
+        A denied call becomes a failed preparation, so it is reported, kept in order and
+        answered in the history exactly like other calls that never run.
+        """
+        gated: list[PreparedCall] = []
+        asks: list[Verdict | None] = []
+        for p in prepared:
+            verdict: Verdict | None = None
+            if p.error is None and p.tool is not None:
+                checked = self.permissions.check(p.call.name, p.args, p.tool.read_only, mode)
+                if checked.decision is Decision.DENY:
+                    p = dataclasses.replace(p, error=ToolResult.error(checked.reason))
+                elif checked.decision is Decision.ASK:
+                    verdict = checked
+            gated.append(p)
+            asks.append(verdict)
+        return gated, asks
+
+    async def _approve(self, p: PreparedCall, verdict: Verdict,
+                       emit: Callable[[AgentEvent], None]) -> Choice:
+        """Layer 5: ask the user and wait. A turn cancel cancels the wait."""
+        future: asyncio.Future[Choice] = asyncio.get_running_loop().create_future()
+        emit(ApprovalRequested(p.call.id, p.display_name, _detail(p), verdict.reason,
+                               verdict.choices, future))
+        choice = await future
+        log.info("approval %s -> %s", p.call.name, choice.name.lower())
+        if choice in (Choice.ALLOW_SESSION, Choice.ALLOW_ALWAYS):
+            try:
+                self.permissions.remember(p.call.name, p.args, choice)
+            except OSError as e:
+                log.warning("could not save permanent rule: %s", type(e).__name__)
+        return choice
+
+
+def _detail(p: PreparedCall) -> str:
+    """What the user is asked about: the full command for bash, else the path / key arg."""
+    if p.call.name == "bash":
+        command = p.args.get("command")
+        text = command if isinstance(command, str) else ""
+        text = text.strip()
+        return text if len(text) <= DETAIL_MAX else text[:DETAIL_MAX] + "…"
+    raw = p.args.get("path")
+    if isinstance(raw, str) and raw:
+        return raw
+    return p.key_arg
 
 
 def _tool_messages(prepared: list[PreparedCall],

@@ -4,7 +4,8 @@ import time
 import pytest
 
 from mycoder.agent.events import ToolFinished, ToolStarted
-from mycoder.agent.executor import execute_batched, plan_batches
+from mycoder.agent.executor import USER_DENIED, execute_batched, plan_batches
+from mycoder.permission import Choice, Decision, Source, Verdict
 from mycoder.providers.base import ToolCall
 from mycoder.tools import default_registry
 from mycoder.tools.base import Tool, ToolContext, ToolResult
@@ -137,3 +138,48 @@ async def test_cancellation_keeps_finished_results(tmp_path):
     assert time.monotonic() - t0 < 1.0
     assert results[0].content == "quick done"
     assert results[1] is None
+
+
+# ---- ch06 T7: approvals ----
+
+ASK = Verdict(Decision.ASK, Source.MODE, "default 模式下命令执行需要确认")
+
+
+def test_plan_batches_isolates_calls_needing_approval():
+    prepared = prepared_of("RRRW")
+    assert plan_batches(prepared, [None, ASK, None, None]) == [[0], [1], [2], [3]]
+    assert plan_batches(prepared_of("RRW"), [None, None, None]) == [[0, 1], [2]]
+    assert plan_batches(prepared_of("RRW")) == [[0, 1], [2]]
+
+
+async def run_with_answer(reg, prepared, ctx_path, asks, choice):
+    events: list = []
+    results: list = [None] * len(prepared)
+    asked: list = []
+
+    async def approve(index, verdict):
+        asked.append((index, verdict, len(events)))
+        return choice
+
+    await execute_batched(prepared, reg, ToolContext(ctx_path), events.append, results,
+                          asks=asks, approve=approve)
+    return events, results, asked
+
+
+async def test_denied_call_never_runs(tmp_path):
+    reg, prepared, log = setup(("w", 0.01, False))
+    events, results, asked = await run_with_answer(reg, prepared, tmp_path, [ASK],
+                                                   Choice.DENY)
+    assert log == []
+    assert results[0].is_error and results[0].content == USER_DENIED
+    assert [type(e).__name__ for e in events] == ["ToolStarted", "ToolFinished"]
+    assert asked == [(0, ASK, 1)]  # asked after ToolStarted, before ToolFinished
+
+
+async def test_allowed_call_runs(tmp_path):
+    reg, prepared, log = setup(("w", 0.01, False), ("r", 0.01, True))
+    events, results, asked = await run_with_answer(reg, prepared, tmp_path, [ASK, None],
+                                                   Choice.ALLOW_ONCE)
+    assert [name for name, _, _ in log] == ["w", "r"]
+    assert [r.content for r in results] == ["w done", "r done"]
+    assert [i for i, _, _ in asked] == [0]

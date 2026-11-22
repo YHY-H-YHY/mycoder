@@ -3,6 +3,8 @@
 Consecutive concurrency-safe calls (read-only tools, or calls that failed preparation and
 never run) form one batch that runs concurrently; every other call is a batch of its own.
 Batches run strictly one after another, so a write never overtakes an earlier read.
+A call that needs the user's approval (ch06) is always a batch of its own, even when the
+tool is read-only, so nothing else runs while the user decides.
 """
 
 from __future__ import annotations
@@ -10,21 +12,28 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Awaitable, Callable, Sequence
 
 from mycoder.agent.events import AgentEvent, ToolFinished, ToolStarted
+from mycoder.permission import Choice, Verdict
 from mycoder.tools.base import ToolContext, ToolResult
 from mycoder.tools.registry import PreparedCall, ToolRegistry
 
 log = logging.getLogger("mycoder.agent")
 
+USER_DENIED = "用户拒绝了本次调用。请换一种做法，或询问用户原因。"
 
-def plan_batches(prepared: Sequence[PreparedCall]) -> list[list[int]]:
+Approve = Callable[[int, Verdict], Awaitable[Choice]]
+
+
+def plan_batches(prepared: Sequence[PreparedCall],
+                 asks: Sequence[Verdict | None] | None = None) -> list[list[int]]:
     """Group call indices in order, e.g. [R, G, W, S, R] -> [[0, 1], [2], [3, 4]]."""
     batches: list[list[int]] = []
     current: list[int] = []
     for index, call in enumerate(prepared):
-        if call.concurrent_safe:
+        needs_approval = asks is not None and asks[index] is not None
+        if call.concurrent_safe and not needs_approval:
             current.append(index)
             continue
         if current:
@@ -38,16 +47,31 @@ def plan_batches(prepared: Sequence[PreparedCall]) -> list[list[int]]:
 
 async def execute_batched(prepared: Sequence[PreparedCall], registry: ToolRegistry,
                           ctx: ToolContext, emit: Callable[[AgentEvent], None],
-                          results: list[ToolResult | None]) -> None:
+                          results: list[ToolResult | None], *,
+                          asks: Sequence[Verdict | None] | None = None,
+                          approve: Approve | None = None) -> None:
     """Run every call, writing call k's result to ``results[k]``.
 
     ToolStarted is emitted for all calls of a batch, in call order, before the batch runs;
     ToolFinished is emitted for each call as soon as it completes. On cancellation the
     finished slots keep their results and the others stay None (the caller fills them).
+
+    A call with ``asks[k]`` set waits for ``approve(k, verdict)`` after its ToolStarted;
+    a DENY answer becomes an error result and the tool never runs.
     """
 
     async def run_one(index: int) -> None:
         call = prepared[index]
+        verdict = asks[index] if asks is not None else None
+        if verdict is not None:
+            assert approve is not None, "asks given without approve"
+            choice = await approve(index, verdict)
+            if choice is Choice.DENY:
+                result = ToolResult.error(USER_DENIED)
+                results[index] = result
+                emit(ToolFinished(call.call.id, result))
+                log.info("tool %s denied by user", call.call.name)
+                return
         started = time.monotonic()
         result = await registry.execute(call, ctx)
         results[index] = result
@@ -55,7 +79,7 @@ async def execute_batched(prepared: Sequence[PreparedCall], registry: ToolRegist
         log.info("tool %s(%s) %.2fs %s", call.call.name, call.key_arg,
                  time.monotonic() - started, "error" if result.is_error else "ok")
 
-    for batch in plan_batches(prepared):
+    for batch in plan_batches(prepared, asks):
         for index in batch:
             call = prepared[index]
             emit(ToolStarted(call.call.id, call.display_name, call.key_arg))

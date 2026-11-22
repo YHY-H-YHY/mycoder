@@ -23,6 +23,7 @@ import httpx
 from mycoder import __version__, paths
 from mycoder.agent import Agent, TurnEnded, TurnFailed, UsageReport
 from mycoder.config import load_config
+from mycoder.permission import Mode, PermissionEngine
 from mycoder.prompt import build_system_prompt, gather_environment
 from mycoder.providers import available_protocols
 from mycoder.providers.base import SystemPrompt
@@ -71,11 +72,14 @@ async def run(args: argparse.Namespace) -> int:
         (work / "notes.txt").write_text(NOTES, encoding="utf-8")
         env = gather_environment(work, __version__, cfg.model)
         async with httpx.AsyncClient() as client:
+            # Non-interactive: bypassPermissions, so no turn waits for approval. The
+            # blacklist and the sandbox (the temp dir) still apply.
             agent = Agent(create_provider(cfg, client), default_registry(), ToolContext(work),
-                          system=SystemPrompt(build_system_prompt(), env.render()))
+                          system=SystemPrompt(build_system_prompt(), env.render()),
+                          permissions=PermissionEngine.load(work))
             for k, text in enumerate(TURNS, 1):
                 iteration = 0
-                async for event in agent.start_turn(text).events():
+                async for event in agent.start_turn(text, Mode.BYPASS).events():
                     if isinstance(event, UsageReport):
                         iteration += 1
                         rows.append((k, iteration, event.input_tokens, event.output_tokens,

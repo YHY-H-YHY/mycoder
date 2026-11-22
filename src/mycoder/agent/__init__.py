@@ -3,6 +3,7 @@
 from mycoder.agent.collector import Reply
 from mycoder.agent.events import (
     AgentEvent,
+    ApprovalRequested,
     IterationStarted,
     StopReason,
     TextChunk,
@@ -19,6 +20,7 @@ __all__ = [
     "MAX_UNKNOWN_STREAK",
     "Agent",
     "AgentEvent",
+    "ApprovalRequested",
     "IterationStarted",
     "Mode",
     "Reply",

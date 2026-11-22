@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass
 from enum import Enum
 
+from mycoder.permission import Choice
 from mycoder.providers.errors import ProviderError
 from mycoder.tools.base import ToolResult
 
@@ -40,6 +42,19 @@ class ToolFinished:
     result: ToolResult
 
 
+@dataclass(frozen=True, eq=False)
+class ApprovalRequested:
+    """A call needs the user's decision (ch06 layer 5). The UI answers by setting
+    ``future``; cancelling the turn cancels the wait. Emitted after the call's ToolStarted."""
+
+    call_id: str
+    display_name: str
+    detail: str  # full command for Bash, the path for file tools
+    reason: str
+    choices: tuple[Choice, ...]
+    future: asyncio.Future[Choice]
+
+
 @dataclass(frozen=True)
 class UsageReport:
     input_tokens: int  # usage of one request; the UI keeps the running total
@@ -59,6 +74,6 @@ class TurnEnded:
 
 
 AgentEvent = (
-    IterationStarted | TextChunk | ToolStarted | ToolFinished | UsageReport | TurnFailed
-    | TurnEnded
+    IterationStarted | TextChunk | ToolStarted | ToolFinished | ApprovalRequested
+    | UsageReport | TurnFailed | TurnEnded
 )
