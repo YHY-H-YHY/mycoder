@@ -7,6 +7,7 @@ from rich.text import Text
 from textual._xterm_parser import XTermParser
 from textual.app import App
 
+from mycoder.agent import StopReason, TurnEnded, TurnFailed
 from mycoder.providers.errors import AuthError
 from mycoder.tools.base import ToolResult
 from mycoder.tui.widgets import (
@@ -15,8 +16,8 @@ from mycoder.tui.widgets import (
     CachedRender,
     ChatMarkdown,
     PromptInput,
-    SkipNotice,
     StatusBar,
+    StopNotice,
     TextSegment,
     ToolCallLine,
     TurnTimer,
@@ -82,7 +83,7 @@ async def test_assistant_stream_then_markdown():
         assert isinstance(body.content, Text)
         assert body.content.plain == "# 标题\n**粗体** 正文"
         assert "Imagining" not in plain(msg.timer)
-        msg.finished(2.0)
+        msg.ended(StopReason.COMPLETED, 2.0)
         await pilot.pause()
         assert isinstance(body.content, CachedRender)
         assert isinstance(body.content.renderable, Markdown)
@@ -126,7 +127,8 @@ async def test_assistant_failed():
     async with Harness(msg).run_test() as pilot:
         msg.started()
         msg.text("半截")
-        msg.failed(AuthError("HTTP 401：bad key", 401), 1.2)
+        msg.apply(TurnFailed(AuthError("HTTP 401：bad key", 401)))
+        msg.apply(TurnEnded(StopReason.ERROR, 1.2))
         await pilot.pause()
         assert msg.error.has_class("visible")
         assert msg.error.display
@@ -155,7 +157,7 @@ async def test_tool_turn_layout_in_time_order():
 
         msg.tool_finished("c1", ToolResult("...", summary="读取 12 行"))
         msg.text("代号是青鸟。")
-        msg.finished(3.0)
+        msg.ended(StopReason.COMPLETED, 3.0)
         await pilot.pause()
         assert line.plain == "● Read(README.md)\n  ⎿ 读取 12 行"
         kinds = [type(w).__name__ for w in msg.children]
@@ -186,15 +188,53 @@ async def test_tool_line_does_not_wrap_on_narrow_screen():
         assert line.size.height == 2
 
 
-async def test_skip_notice():
+async def test_cancelled_turn_shows_stop_notice():
     msg = AssistantMessage(clock=FakeClock())
     async with Harness(msg).run_test() as pilot:
         msg.started()
-        msg.tools_skipped(["Write(a.txt)", "Bash(ls)"])
-        msg.finished(1.0)
+        msg.text("半截")
+        msg.apply(TurnEnded(StopReason.CANCELLED, 1.0))
         await pilot.pause()
-        [notice] = msg.query(SkipNotice)
-        assert plain(notice) == "⚠ 单轮工具调用已达上限，以下工具未执行：Write(a.txt), Bash(ls)"
+        [notice] = msg.query(StopNotice)
+        assert plain(notice) == "⚠ 已取消"
+        kinds = [type(w).__name__ for w in msg.children]
+        assert kinds == ["TextSegment", "StopNotice", "TurnTimer", "Static"]
+        assert plain(msg.timer) == "(1s)"
+
+
+async def test_completed_and_error_turns_have_no_stop_notice():
+    done = AssistantMessage(clock=FakeClock())
+    failed = AssistantMessage(clock=FakeClock())
+    async with Harness(done, failed).run_test() as pilot:
+        for msg, reason in ((done, StopReason.COMPLETED), (failed, StopReason.ERROR)):
+            msg.started()
+            msg.apply(TurnEnded(reason, 1.0))
+        await pilot.pause()
+        assert not done.query(StopNotice) and not failed.query(StopNotice)
+
+
+async def test_apply_dispatches_all_events():
+    from mycoder.agent import IterationStarted, TextChunk, ToolFinished, ToolStarted, UsageReport
+
+    msg = AssistantMessage(clock=FakeClock())
+    async with Harness(msg).run_test() as pilot:
+        msg.started()
+        for event in [IterationStarted(1), TextChunk("先看"), ToolStarted("a", "Read", "x.py"),
+                      ToolStarted("b", "Grep", "TODO"), UsageReport(5, 1),
+                      ToolFinished("b", ToolResult("..", summary="3 处命中")),
+                      ToolFinished("a", ToolResult("..", summary="读取 9 行")),
+                      IterationStarted(2), TextChunk("好了")]:
+            msg.apply(event)
+        await pilot.pause()
+        assert "第 2 轮" in plain(msg.timer)
+        msg.apply(TurnEnded(StopReason.MAX_ITERATIONS, 2.0))
+        await pilot.pause()
+        assert [line.plain for line in msg.tool_lines] == [
+            "● Read(x.py)\n  ⎿ 读取 9 行", "● Grep(TODO)\n  ⎿ 3 处命中"]
+        kinds = [type(w).__name__ for w in msg.children]
+        assert kinds == ["TextSegment", "ToolCallLine", "ToolCallLine", "TextSegment",
+                         "StopNotice", "TurnTimer", "Static"]
+        assert msg.buffer == "先看\n\n好了"
 
 
 async def test_empty_text_segment_not_created_without_text():
@@ -203,7 +243,7 @@ async def test_empty_text_segment_not_created_without_text():
         msg.started()
         msg.tool_started("1", "Glob", "**/*.py")
         msg.tool_finished("1", ToolResult("无匹配", summary="无匹配"))
-        msg.finished(1.0)
+        msg.ended(StopReason.COMPLETED, 1.0)
         await pilot.pause()
         assert msg.query(TextSegment).nodes == []
         assert msg.buffer == ""
@@ -297,3 +337,76 @@ async def test_status_bar():
         await pilot.pause()
         assert plain(bar.query_one("#status-provider")) == "deepseek"
         assert plain(bar.query_one("#status-model")) == "deepseek-chat"
+
+
+# ---- ch04: iteration progress, stop / mode notices, status bar ----
+
+def test_format_timer_with_iteration():
+    assert format_timer(3.2, False, False, 0, 2) == "⠋ Imagining… (3s · 第 2 轮)"
+    assert format_timer(7.9, True, False, 1, 3) == "⠙ (7s · 第 3 轮)"
+    assert format_timer(7.9, True, False, 1, 1) == "⠙ (7s)"
+    assert format_timer(12.0, True, True, 0, 5) == "(12s)"
+
+
+async def test_timer_shows_iteration():
+    clock = FakeClock()
+    timer = TurnTimer(clock=clock)
+    async with Harness(timer).run_test() as pilot:
+        timer.begin()
+        timer.mark_text()
+        timer.set_iteration(2)
+        await pilot.pause()
+        assert "第 2 轮" in plain(timer)
+        timer.set_iteration(3)
+        assert "第 3 轮" in plain(timer)
+        timer.stop(4.0)
+        assert plain(timer) == "(4s)"
+
+
+async def test_stop_notice_texts():
+    from mycoder.agent import StopReason
+    from mycoder.tui.widgets import StopNotice
+
+    notices = [StopNotice(r) for r in (StopReason.MAX_ITERATIONS, StopReason.CANCELLED,
+                                       StopReason.UNKNOWN_TOOLS)]
+    async with Harness(*notices).run_test():
+        texts = [plain(n) for n in notices]
+    assert texts == ["⚠ 已达迭代上限（50 次），自动停止；可发消息让它继续", "⚠ 已取消",
+                     "⚠ 模型连续请求不存在的工具，已停止"]
+
+
+async def test_mode_notice():
+    from mycoder.tui.widgets import ModeNotice
+
+    notice = ModeNotice("已切回执行模式")
+    async with Harness(notice).run_test():
+        assert plain(notice) == "已切回执行模式"
+
+
+def test_format_tokens():
+    from mycoder.tui.widgets import format_tokens
+
+    assert format_tokens(0) == "0"
+    assert format_tokens(999) == "999"
+    assert format_tokens(1000) == "1k"
+    assert format_tokens(1234) == "1.2k"
+    assert format_tokens(999_999) == "1000k"
+    assert format_tokens(2_500_000) == "2.5M"
+
+
+async def test_status_bar_usage_and_mode():
+    from mycoder.agent.loop import Mode
+
+    bar = StatusBar()
+    async with Harness(bar).run_test() as pilot:
+        assert plain(bar.query_one("#status-usage")) == ""
+        bar.add_usage(10, 2)
+        bar.add_usage(10, 2)
+        await pilot.pause()
+        assert plain(bar.query_one("#status-usage")).strip() == "↑20 ↓4"
+        bar.add_usage(1500, 0)
+        assert plain(bar.query_one("#status-usage")).strip() == "↑1.5k ↓4"
+        bar.set_mode(Mode.PLAN)
+        assert "PLAN" in plain(bar.query_one("#status-mode"))
+        bar.set_mode(Mode.NORMAL)
+        assert "PLAN" not in plain(bar.query_one("#status-mode"))

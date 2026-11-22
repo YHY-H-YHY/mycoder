@@ -40,8 +40,13 @@ AssistantMessage > ToolCallLine {
     margin-top: 1;
 }
 
-AssistantMessage > SkipNotice {
+AssistantMessage > StopNotice {
     height: auto;
+    margin-top: 1;
+}
+
+ModeNotice {
+    color: $text-muted;
     margin-top: 1;
 }
 
@@ -95,6 +100,15 @@ StatusBar {
 }
 
 #status-model {
+    width: auto;
+}
+
+#status-mode {
+    width: auto;
+    margin-right: 2;
+}
+
+#status-usage {
     width: auto;
 }
 

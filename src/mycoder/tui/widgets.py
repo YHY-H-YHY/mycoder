@@ -21,24 +21,46 @@ from textual.message import Message
 from textual.timer import Timer
 from textual.widgets import Static, TextArea
 
+from mycoder.agent.events import (
+    AgentEvent,
+    IterationStarted,
+    StopReason,
+    TextChunk,
+    ToolFinished,
+    ToolStarted,
+    TurnEnded,
+    TurnFailed,
+)
+from mycoder.agent.loop import MAX_ITERATIONS, Mode
 from mycoder.providers.errors import ProviderError
 from mycoder.tools.base import ToolResult
 from mycoder.tools.text import one_line
 from mycoder.tui.banner import banner_text
 
 SPINNER = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
-READY_TEXT = "就绪 · Enter 发送，Ctrl+J 换行，/exit 或 Ctrl+C 退出"
+READY_TEXT = "就绪 · Enter 发送，Ctrl+J 换行，Esc 取消，/plan 计划 /do 执行，/exit 或 Ctrl+C 退出"
 PLACEHOLDER = "Send a message..."
 
 
-def format_timer(elapsed: float, got_text: bool, final: bool, frame: int) -> str:
+def format_timer(elapsed: float, got_text: bool, final: bool, frame: int,
+                 iteration: int = 1) -> str:
     seconds = int(max(0.0, elapsed))
     if final:
         return f"({seconds}s)"
     spinner = SPINNER[frame % len(SPINNER)]
+    progress = f"{seconds}s · 第 {iteration} 轮" if iteration >= 2 else f"{seconds}s"
     if not got_text:
-        return f"{spinner} Imagining… ({seconds}s)"
-    return f"{spinner} ({seconds}s)"
+        return f"{spinner} Imagining… ({progress})"
+    return f"{spinner} ({progress})"
+
+
+def format_tokens(n: int) -> str:
+    """999 -> '999', 1000 -> '1k', 1234 -> '1.2k', 2_500_000 -> '2.5M'."""
+    if n < 1000:
+        return str(n)
+    value, unit = (n / 1000, "k") if n < 1_000_000 else (n / 1_000_000, "M")
+    text = f"{value:.1f}".removesuffix(".0")
+    return f"{text}{unit}"
 
 
 @lru_cache(maxsize=256)
@@ -120,6 +142,7 @@ class TurnTimer(Static):
         self._got_text = False
         self._final: float | None = None
         self._frame = 0
+        self._iteration = 1
         self._interval: Timer | None = None
 
     @property
@@ -133,6 +156,10 @@ class TurnTimer(Static):
 
     def mark_text(self) -> None:
         self._got_text = True
+        self._render_now()
+
+    def set_iteration(self, n: int) -> None:
+        self._iteration = n
         self._render_now()
 
     def stop(self, elapsed: float) -> None:
@@ -150,7 +177,8 @@ class TurnTimer(Static):
         if self._final is not None or self._start is None:
             return
         elapsed = self._clock() - self._start
-        self.update(Text(format_timer(elapsed, self._got_text, False, self._frame)))
+        self.update(Text(format_timer(elapsed, self._got_text, False, self._frame,
+                                      self._iteration)))
 
 
 class TextSegment(Static):
@@ -218,20 +246,34 @@ class ToolCallLine(Static):
         return text
 
 
-SKIP_PREFIX = "⚠ 单轮工具调用已达上限，以下工具未执行："
+STOP_TEXT = {
+    StopReason.MAX_ITERATIONS: f"⚠ 已达迭代上限（{MAX_ITERATIONS} 次），自动停止；可发消息让它继续",
+    StopReason.CANCELLED: "⚠ 已取消",
+    StopReason.UNKNOWN_TOOLS: "⚠ 模型连续请求不存在的工具，已停止",
+}
 
 
-class SkipNotice(Static):
-    def __init__(self, labels: list[str], **kwargs) -> None:
-        self.labels = list(labels)
-        super().__init__(Text(SKIP_PREFIX + ", ".join(labels), style="yellow"), **kwargs)
+class StopNotice(Static):
+    """Why a turn stopped early (shown above the timer)."""
+
+    def __init__(self, reason: StopReason, **kwargs) -> None:
+        self.reason = reason
+        super().__init__(Text(STOP_TEXT[reason], style="yellow"), **kwargs)
+
+
+class ModeNotice(Static):
+    """A one-line system note in the chat, e.g. after /plan or /do."""
+
+    def __init__(self, text: str, **kwargs) -> None:
+        super().__init__(Text(text), **kwargs)
 
 
 class AssistantMessage(Vertical):
-    """One assistant turn; implements agent.TurnView.
+    """One assistant turn, rendered from agent events via ``apply``.
 
-    Children appear in time order: text segments, tool lines and skip notices, with the
-    timer and the error block always at the bottom.
+    Children appear in time order: text segments, tool lines and the stop notice, with the
+    timer and the error block always at the bottom. Tool lines are mounted when a tool
+    starts, so they keep call order even when a concurrent batch finishes out of order.
     """
 
     def __init__(self, on_change: Callable[[], None] | None = None,
@@ -274,7 +316,20 @@ class AssistantMessage(Vertical):
             self._open.close()
             self._open = None
 
-    # -- TurnView --
+    def apply(self, event: AgentEvent) -> None:
+        if isinstance(event, TextChunk):
+            self.text(event.text)
+        elif isinstance(event, IterationStarted):
+            self.timer.set_iteration(event.n)
+        elif isinstance(event, ToolStarted):
+            self.tool_started(event.call_id, event.display_name, event.key_arg)
+        elif isinstance(event, ToolFinished):
+            self.tool_finished(event.call_id, event.result)
+        elif isinstance(event, TurnFailed):
+            self._show_error(event.error)
+        elif isinstance(event, TurnEnded):
+            self.ended(event.reason, event.elapsed)
+        # UsageReport goes to the status bar, not here.
 
     def started(self) -> None:
         self.timer.begin()
@@ -304,21 +359,16 @@ class AssistantMessage(Vertical):
             line.finish(result)
         self._on_change()
 
-    def tools_skipped(self, labels: list[str]) -> None:
-        self._close_text()
-        self._add(SkipNotice(labels))
-        self._after_block = True
-        self._on_change()
-
-    def finished(self, elapsed: float) -> None:
+    def ended(self, reason: StopReason, elapsed: float) -> None:
         self._close_text()
         self._markdown = True
+        if reason in STOP_TEXT:
+            self._add(StopNotice(reason))
         self.timer.stop(elapsed)
         self._on_change()
 
-    def failed(self, error: ProviderError, elapsed: float) -> None:
+    def _show_error(self, error: ProviderError) -> None:
         self._close_text()
-        self.timer.stop(elapsed)
         message = Text()
         message.append(f"✗ {error.title}：{error.detail}", style="bold red")
         if error.hint:
@@ -386,10 +436,27 @@ class PromptInput(TextArea):
 
 
 class StatusBar(Horizontal):
+    def __init__(self, **kwargs) -> None:
+        super().__init__(**kwargs)
+        self.input_tokens = 0
+        self.output_tokens = 0
+
     def compose(self):
         yield Static(Text("选择供应商…"), id="status-provider")
+        yield Static(Text(""), id="status-mode")
+        yield Static(Text(""), id="status-usage")
         yield Static(Text(""), id="status-model")
 
     def set_provider(self, name: str, model: str) -> None:
         self.query_one("#status-provider", Static).update(Text(name))
         self.query_one("#status-model", Static).update(Text(model))
+
+    def set_mode(self, mode: Mode) -> None:
+        badge = Text(" PLAN ", style="bold black on yellow") if mode is Mode.PLAN else Text("")
+        self.query_one("#status-mode", Static).update(badge)
+
+    def add_usage(self, input_tokens: int, output_tokens: int) -> None:
+        self.input_tokens += input_tokens
+        self.output_tokens += output_tokens
+        text = f"↑{format_tokens(self.input_tokens)} ↓{format_tokens(self.output_tokens)}  "
+        self.query_one("#status-usage", Static).update(Text(text))

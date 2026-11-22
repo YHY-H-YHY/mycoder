@@ -386,3 +386,62 @@ async def test_normal_mode_runs_writes(tmp_path):
     agent, _ = make_agent(tmp_path, [write, [TextDelta("done")]])
     await run_events(agent.start_turn("q", Mode.NORMAL))
     assert (tmp_path / "new.txt").read_text(encoding="utf-8") == "x"
+
+
+# ---- carried over from the ch03 agent tests ----
+
+async def test_elapsed_reported(tmp_path):
+    from tests.conftest import FakeClock
+
+    clock = FakeClock()
+    agent, _ = make_agent(tmp_path, [TextDelta("a"), lambda: clock.advance(2.5)])
+    agent._clock = clock
+    events = await run_events(agent.start_turn("q"))
+    assert events[-1].elapsed == 2.5
+
+
+async def test_tool_specs_offered_on_every_request(tmp_path):
+    agent, provider = make_agent(tmp_path, [[read_call()], [read_call("r2")], [TextDelta("ok")]])
+    await run_events(agent.start_turn("q"))
+    assert all(len(names) == 6 for names in provider.tool_names)
+    assert len(provider.tool_names) == 3
+
+
+async def test_errors_are_results_and_the_loop_goes_on(tmp_path):
+    script = [[calls_event(("a", "read_file", '{"path": "missing.txt"}'),
+                           ("b", "nope", "{}"),
+                           ("c", "read_file", "{bad json"),
+                           ("d", "read_file", '{"path": "a.txt"}'))],
+              [TextDelta("看完了")]]
+    agent, provider = make_agent(tmp_path, script)
+    events = await run_events(agent.start_turn("q"))
+    finished = {e.call_id: e.result for e in events if isinstance(e, ToolFinished)}
+    assert [finished[k].is_error for k in "abcd"] == [True, True, True, False]
+    assert events[-1].reason is StopReason.COMPLETED
+    sent = [m.tool_call_id for m in provider.requests[1][1] if m.role == "tool"]
+    assert sent == ["a", "b", "c", "d"]
+
+
+async def test_tool_crash_does_not_end_turn(tmp_path):
+    reg = ToolRegistry()
+    reg.register(FakeTool.make("boom", "Boom", result=RuntimeError("kaboom")))
+    agent, _ = make_agent(tmp_path, [[calls_event(("x", "boom", "{}"))], [TextDelta("ok")]],
+                          registry=reg)
+    events = await run_events(agent.start_turn("q"))
+    [finished] = [e for e in events if isinstance(e, ToolFinished)]
+    assert finished.result.is_error and "kaboom" in finished.result.content
+    assert events[-1].reason is StopReason.COMPLETED
+
+
+async def test_logs_have_tool_name_and_key_arg_but_not_content(tmp_path, caplog):
+    import logging
+
+    caplog.set_level(logging.INFO, logger="mycoder")
+    agent, _ = make_agent(tmp_path, [[read_call(), UsageEvent(7, 3)], [TextDelta("ok")]])
+    await run_events(agent.start_turn("q"))
+    text = caplog.text
+    assert "read_file(a.txt)" in text
+    assert "in=7 out=3" in text
+    assert "turn ended: completed after 2 iteration(s)" in text
+    assert "hello" not in text  # file content never logged
+    assert "sk-fake" not in text

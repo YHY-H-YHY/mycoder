@@ -62,35 +62,6 @@ class FakeClock:
         self.t += seconds
 
 
-class FakeView:
-    def __init__(self) -> None:
-        self.calls: list[tuple[Any, ...]] = []
-
-    def started(self) -> None:
-        self.calls.append(("started",))
-
-    def text(self, delta: str) -> None:
-        self.calls.append(("text", delta))
-
-    def tool_started(self, call_id: str, display_name: str, key_arg: str) -> None:
-        self.calls.append(("tool_started", call_id, display_name, key_arg))
-
-    def tool_finished(self, call_id: str, result) -> None:
-        self.calls.append(("tool_finished", call_id, result))
-
-    def tools_skipped(self, labels: list[str]) -> None:
-        self.calls.append(("tools_skipped", list(labels)))
-
-    def finished(self, elapsed: float) -> None:
-        self.calls.append(("finished", elapsed))
-
-    def failed(self, error, elapsed: float) -> None:
-        self.calls.append(("failed", error, elapsed))
-
-    def kinds(self) -> list[str]:
-        return [c[0] for c in self.calls]
-
-
 class FakeProvider(Provider):
     """Plays back a script: events are yielded, exceptions raised, callables called,
     HANG blocks forever. Records every request it receives as (system, messages, thinking)

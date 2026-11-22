@@ -1,12 +1,14 @@
-"""ch03 checklist scenarios run offline: MyCoderApp + fake provider + the real six tools."""
+"""Checklist scenarios run offline: MyCoderApp + fake provider + the real six tools."""
 
 import pytest
 
+from mycoder.agent.events import StopReason
+from mycoder.agent.loop import HISTORY_NOTES
 from mycoder.config import AppConfig
 from mycoder.providers.base import ChatMessage, TextDelta, ThinkingDelta, ToolCall, ToolCallsEvent
 from mycoder.providers.errors import ServerError
 from mycoder.tui.app import MyCoderApp
-from mycoder.tui.widgets import AssistantMessage, SkipNotice
+from mycoder.tui.widgets import AssistantMessage, StopNotice
 from tests.conftest import provider_cfg
 from tests.test_tui import SIZE, DummyClient, plain, submit, wait_idle
 
@@ -71,7 +73,7 @@ async def test_read_and_answer(fake_protocol, project):
         assert "当前工作目录：" + str(project) in provider.requests[0][0]
 
 
-async def test_edit_ambiguous_then_skip_limit(fake_protocol, project):
+async def test_edit_ambiguous_then_retry_in_the_same_turn(fake_protocol, project):
     app = make_app(project)
     async with app.run_test(size=SIZE) as pilot:
         provider = await start(pilot, [
@@ -80,20 +82,40 @@ async def test_edit_ambiguous_then_skip_limit(fake_protocol, project):
             [TextDelta("匹配不唯一，我再试一次。"),
              calls(("e2", "edit_file", '{"path": "notes.txt", "old_string": "keep", '
                                        '"new_string": "kept"}'))],
+            [TextDelta("改好了。")],
         ])
-        await submit(pilot, "把 TODO 改成 DONE")
+        await submit(pilot, "把 keep 改成 kept")
         await wait_idle(pilot)
 
         view = app.query_one(AssistantMessage)
-        [line] = view.tool_lines
-        assert "匹配到 2 处" in line.plain
-        [notice] = view.query(SkipNotice)
-        assert "Edit(notes.txt)" in plain(notice)
-        # neither edit touched the file
-        assert (project / "notes.txt").read_text(encoding="utf-8") == "TODO: fix\nkeep\nTODO: fix\n"
-        last = app.agent.history[-1]
-        assert last.tool_calls == () and "单轮工具调用已达上限" in last.content
-        assert len(provider.requests) == 2
+        first, second = view.tool_lines
+        assert "匹配到 2 处" in first.plain
+        assert second.plain.startswith("● Edit(notes.txt)")
+        assert not view.query(StopNotice)
+        # the ambiguous edit changed nothing; the retry ran without the user asking again
+        assert (project / "notes.txt").read_text(encoding="utf-8") == "TODO: fix\nkept\nTODO: fix\n"
+        assert len(provider.requests) == 3
+        assert app.agent.history[-1].content == "改好了。"
+        assert "单轮" not in app.export_screenshot()
+
+
+async def test_read_then_write_chain(fake_protocol, project):
+    app = make_app(project)
+    async with app.run_test(size=SIZE) as pilot:
+        provider = await start(pilot, [
+            [calls(("r1", "read_file", '{"path": "README.md"}'))],
+            [calls(("w1", "write_file", '{"path": "summary.txt", "content": "代号青鸟"}'))],
+            [TextDelta("摘要已写入 summary.txt。")],
+        ])
+        await submit(pilot, "读 README.md，再写一个摘要文件")
+        await wait_idle(pilot)
+        assert (project / "summary.txt").read_text(encoding="utf-8") == "代号青鸟"
+        view = app.query_one(AssistantMessage)
+        assert [line.plain.split("\n")[0] for line in view.tool_lines] == [
+            "● Read(README.md)", "● Write(summary.txt)"]
+        kinds = [type(w).__name__ for w in view.children]
+        assert kinds == ["ToolCallLine", "ToolCallLine", "TextSegment", "TurnTimer", "Static"]
+        assert "项目代号是青鸟" in provider.requests[1][1][2].content
 
 
 async def test_write_then_follow_up_fails_then_next_turn(fake_protocol, project):
@@ -114,7 +136,8 @@ async def test_write_then_follow_up_fails_then_next_turn(fake_protocol, project)
         await submit(pilot, "写好了吗")
         await wait_idle(pilot)
         _, messages, _ = provider.requests[2]
-        assert [m.role for m in messages] == ["user", "assistant", "tool", "user"]
+        assert [m.role for m in messages] == ["user", "assistant", "tool", "assistant", "user"]
+        assert messages[3].content == HISTORY_NOTES[StopReason.ERROR]
         assert messages[-1] == ChatMessage("user", "写好了吗")
         assert "文件已经写好了" in app.export_screenshot()
 

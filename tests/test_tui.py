@@ -182,15 +182,12 @@ async def test_exit_command(fake_protocol):
     assert fake_protocol.requests == []
 
 
-@pytest.mark.parametrize("script", [[TextDelta("x")], [HANG], [TextDelta("流式中"), HANG]],
-                         ids=["idle", "waiting", "streaming"])
-async def test_ctrl_c_quits(fake_protocol, script):
-    fake_protocol.script[:] = script
+async def test_ctrl_c_quits_when_idle(fake_protocol):
+    fake_protocol.script[:] = [TextDelta("x")]
     app = make_app()
     async with app.run_test(size=SIZE) as pilot:
         await submit(pilot, "hi")
-        if script == [TextDelta("x")]:
-            await wait_idle(pilot)
+        await wait_idle(pilot)
         await pilot.press("ctrl+c")
         await pilot.pause()
     assert not app.is_running

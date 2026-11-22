@@ -15,15 +15,16 @@ from textual.containers import Horizontal, VerticalScroll
 from textual.widgets import Static
 
 from mycoder import __version__
-from mycoder.agent import Agent
+from mycoder.agent import Agent, Mode, Turn, UsageReport
 from mycoder.config import AppConfig, ProviderConfig
-from mycoder.prompts import build_system_prompt
+from mycoder.prompts import EXECUTE_DIRECTIVE, build_system_prompt
 from mycoder.providers.registry import create_provider
 from mycoder.tools import ToolContext, default_registry
 from mycoder.tui.select_provider import ProviderSelectScreen
 from mycoder.tui.widgets import (
     AssistantMessage,
     Banner,
+    ModeNotice,
     PromptInput,
     ReadyLine,
     StatusBar,
@@ -33,12 +34,19 @@ from mycoder.tui.widgets import (
 log = logging.getLogger("mycoder.tui")
 
 EXIT_COMMAND = "/exit"
+PLAN_COMMAND = "/plan"
+DO_COMMAND = "/do"
+PLAN_NOTICE = "已进入计划模式：只开放只读工具，输入 /do 开始执行"
+DO_NOTICE = "已切回执行模式"
 
 
 class MyCoderApp(App[None]):
     CSS_PATH = "app.tcss"
     TITLE = "mycoder"
-    BINDINGS = [Binding("ctrl+c", "quit", "退出", priority=True, show=False)]
+    BINDINGS = [
+        Binding("ctrl+c", "interrupt", "取消/退出", priority=True, show=False),
+        Binding("escape", "cancel_turn", "取消", priority=True, show=False),
+    ]
     ENABLE_COMMAND_PALETTE = False
 
     def __init__(
@@ -55,7 +63,12 @@ class MyCoderApp(App[None]):
         self.cwd = cwd or Path.cwd()
         self.provider_config: ProviderConfig | None = None
         self.agent: Agent | None = None
-        self.busy = False
+        self.turn: Turn | None = None  # the running turn, if any
+        self.mode = Mode.NORMAL
+
+    @property
+    def busy(self) -> bool:
+        return self.turn is not None
 
     # ---- layout ----
 
@@ -76,6 +89,10 @@ class MyCoderApp(App[None]):
     def prompt(self) -> PromptInput:
         return self.query_one("#prompt", PromptInput)
 
+    @property
+    def status(self) -> StatusBar:
+        return self.query_one(StatusBar)
+
     # ---- provider activation ----
 
     def on_mount(self) -> None:
@@ -95,7 +112,7 @@ class MyCoderApp(App[None]):
             provider, default_registry(), ToolContext(self.cwd),
             system_prompt=build_system_prompt(self.cwd, platform.system()),
         )
-        self.query_one(StatusBar).set_provider(cfg.name, cfg.model)
+        self.status.set_provider(cfg.name, cfg.model)
         self.prompt.focus()
         log.info("provider active: %s (%s, %s)", cfg.name, cfg.protocol, cfg.model)
 
@@ -103,7 +120,27 @@ class MyCoderApp(App[None]):
         if self._client is not None and hasattr(self._client, "aclose"):
             await self._client.aclose()
 
-    # ---- turns ----
+    # ---- keys ----
+
+    def action_interrupt(self) -> None:
+        """Ctrl+C: cancel the running turn, or quit when idle."""
+        if self.turn is not None:
+            self.turn.cancel()
+        else:
+            self.exit()
+
+    def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
+        # When idle, Esc falls through (e.g. to the provider select screen).
+        if action == "cancel_turn":
+            return self.turn is not None
+        return True
+
+    def action_cancel_turn(self) -> None:
+        """Esc: cancel the running turn; nothing when idle."""
+        if self.turn is not None:
+            self.turn.cancel()
+
+    # ---- input ----
 
     def on_prompt_input_submitted(self, message: PromptInput.Submitted) -> None:
         message.stop()
@@ -112,27 +149,58 @@ class MyCoderApp(App[None]):
             self.prompt.text = text  # the box cleared itself; give the text back
             self.prompt.move_cursor(self.prompt.document.end)
             return
-        if text.strip() == EXIT_COMMAND:
+        command = text.strip()
+        if command == EXIT_COMMAND:
             self.exit()
             return
+        if command == PLAN_COMMAND or command.startswith(PLAN_COMMAND + " "):
+            self._set_mode(Mode.PLAN, PLAN_NOTICE)
+            task = command[len(PLAN_COMMAND):].strip()
+            if task:
+                self._start_turn(task, task)
+            return
+        if command == DO_COMMAND:
+            self._set_mode(Mode.NORMAL, DO_NOTICE)
+            self._start_turn(EXECUTE_DIRECTIVE, DO_COMMAND)
+            return
+        self._start_turn(text, text)
 
+    def _set_mode(self, mode: Mode, notice: str) -> None:
+        self.mode = mode
+        self.status.set_mode(mode)
+        follow = self._at_bottom()
+        self.chat.mount(ModeNotice(notice))
+        if follow:
+            self.call_after_refresh(self.chat.scroll_end, animate=False)
+        log.info("mode: %s", mode.value)
+
+    # ---- turns ----
+
+    def _start_turn(self, agent_text: str, shown_text: str) -> None:
+        """Show ``shown_text`` as the user message and send ``agent_text`` to the agent."""
+        assert self.agent is not None
         chat = self.chat
         follow = self._at_bottom()
         view = AssistantMessage(on_change=self._maybe_scroll)
-        chat.mount(UserMessage(text))
+        chat.mount(UserMessage(shown_text))
         mounting = chat.mount(view)
-        self.busy = True
-        self.run_worker(self._turn(text, view, mounting), exclusive=True, group="turn")
+        # Set synchronously so a second Enter in the same tick is rejected.
+        self.turn = self.agent.start_turn(agent_text, self.mode)
+        self.run_worker(self._consume(self.turn, view, mounting), exclusive=True, group="turn")
         if follow:
             self.call_after_refresh(chat.scroll_end, animate=False)
 
-    async def _turn(self, text: str, view: AssistantMessage, mounting: Any) -> None:
+    async def _consume(self, turn: Turn, view: AssistantMessage, mounting: Any) -> None:
         try:
             await mounting  # the view mounts tool lines before its timer, so it must exist
-            assert self.agent is not None
-            await self.agent.run_turn(text, view)
+            view.started()
+            async for event in turn.events():
+                view.apply(event)
+                if isinstance(event, UsageReport):
+                    self.status.add_usage(event.input_tokens, event.output_tokens)
         finally:
-            self.busy = False
+            if self.turn is turn:
+                self.turn = None
 
     def _at_bottom(self) -> bool:
         chat = self.chat

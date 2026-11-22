@@ -1,5 +1,6 @@
 """The agent: ReAct loop, streamed reply collection and batched tool execution."""
 
+from mycoder.agent.collector import Reply
 from mycoder.agent.events import (
     AgentEvent,
     IterationStarted,
@@ -11,19 +12,22 @@ from mycoder.agent.events import (
     TurnFailed,
     UsageReport,
 )
-from mycoder.agent.loop import Agent, Reply, TurnView
+from mycoder.agent.loop import MAX_ITERATIONS, MAX_UNKNOWN_STREAK, Agent, Mode, Turn
 
 __all__ = [
+    "MAX_ITERATIONS",
+    "MAX_UNKNOWN_STREAK",
     "Agent",
     "AgentEvent",
     "IterationStarted",
+    "Mode",
     "Reply",
     "StopReason",
     "TextChunk",
     "ToolFinished",
     "ToolStarted",
+    "Turn",
     "TurnEnded",
     "TurnFailed",
-    "TurnView",
     "UsageReport",
 ]
