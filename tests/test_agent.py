@@ -170,6 +170,18 @@ async def test_multiple_calls_run_in_order_with_errors_as_results():
     assert "JSON" in tool_msgs[3].content
 
 
+async def test_tool_log_has_name_and_key_arg_but_not_content(caplog):
+    read = FakeTool.make("read_file", display="Read",
+                         result=ToolResult("项目代号是青鸟", summary="读取 1 行"))
+    agent, _ = make([[calls(("c1", "read_file", '{"path": "README.md"}'))], [TextDelta("好")]],
+                    tools=[read], per_request=True)
+    with caplog.at_level("INFO", logger="mycoder.agent"):
+        await agent.run_turn("q", FakeView())
+    text = caplog.text
+    assert "read_file(README.md)" in text and "ok" in text
+    assert "青鸟" not in text
+
+
 async def test_tool_crash_does_not_end_turn():
     boom = FakeTool.make("boom", display="Boom", result=RuntimeError("bad"))
     agent, _ = make([[calls(("1", "boom", "{}"))], [TextDelta("工具出错了")]],

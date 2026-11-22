@@ -183,6 +183,22 @@ async def test_both_protocols_send_identical_tools():
     assert len(bodies[0]) == 2
 
 
+async def test_both_protocols_send_the_six_default_tools():
+    from mycoder.tools import default_registry
+
+    specs = default_registry().specs()
+    for cls in (DeepSeekProvider, OpenAIProvider):
+        seen, handler = capture()
+        await run(handler, tools=specs, provider_cls=cls)
+        tools = json.loads(seen[0].content)["tools"]
+        assert [t["function"]["name"] for t in tools] == [
+            "read_file", "write_file", "edit_file", "bash", "glob", "grep"]
+        for t in tools:
+            assert t["type"] == "function"
+            assert t["function"]["description"]
+            assert t["function"]["parameters"]["type"] == "object"
+
+
 # ---- stream parsing ----
 
 async def test_deepseek_thinking_stream():
