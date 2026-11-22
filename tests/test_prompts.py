@@ -17,6 +17,7 @@ def test_windows_prompt():
     for name in ("read_file", "write_file", "edit_file", "bash", "glob", "grep"):
         assert name in text
     assert "每轮对话只能执行一次工具调用" in text
+    assert "修改已有文件时用 edit_file" in text
 
 
 def test_linux_prompt():
