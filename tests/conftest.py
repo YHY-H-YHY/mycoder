@@ -125,6 +125,45 @@ class FakeBackend:
         return [r for p in self.providers for r in p.requests]
 
 
+# ---- Fake tool for registry / agent tests ----
+
+class FakeTool:
+    """Factory for Tool subclasses with scripted behaviour. ``result`` may be a ToolResult,
+    an exception instance (raised) or a float (sleep that many seconds, then succeed)."""
+
+    @staticmethod
+    def make(name: str = "fake", display: str = "Fake", key: str = "path",
+             required: tuple[str, ...] = (), props: dict | None = None,
+             result: Any = None, timeout: float = 30.0):
+        from mycoder.tools.base import Tool, ToolResult
+
+        class _Fake(Tool):
+            description = f"fake tool {name}"
+            parameters = {
+                "type": "object",
+                "properties": props if props is not None else {key: {"type": "string"}},
+                "required": list(required),
+            }
+            key_param = key
+
+            def __init__(self) -> None:
+                self.calls: list[dict] = []
+
+            async def run(self, args, ctx):
+                self.calls.append(dict(args))
+                if isinstance(result, BaseException):
+                    raise result
+                if isinstance(result, (int, float)):
+                    await asyncio.sleep(result)
+                    return ToolResult("slept", summary="slept")
+                return result or ToolResult(f"{name} ok", summary=f"{name} ok")
+
+        _Fake.name = name
+        _Fake.display_name = display
+        _Fake.timeout = timeout
+        return _Fake()
+
+
 @pytest.fixture
 def fake_protocol():
     from mycoder.providers import registry

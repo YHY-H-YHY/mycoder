@@ -170,7 +170,8 @@ class ToolRegistry:
   - `stdin=DEVNULL`，`cwd=ctx.cwd`；按字节读取，用 `utf-8`、`errors="replace"` 解码。
   - 超时用 `asyncio.wait_for(proc.communicate(), t)`。**超时或 `CancelledError` 时都终止整个进程树**：Windows 用 `taskkill /F /T /PID`，POSIX 用 `os.killpg`。取消时终止完进程再重新抛出（N2：Ctrl+C 退出不留残留进程）。
   - `effective_timeout = min(args.timeout or 120, 600)`。
-- **`glob`**：`Path(root).glob(pattern)`，只保留文件，路径中任一段在 `SKIP_DIRS` 里就跳过；超过 100 条时截断并注明总数。
+- **`glob`**：用 `os.walk` 遍历并原地剪掉 `SKIP_DIRS`（不进入这些目录），把相对路径与 `glob_to_regex(pattern)` 匹配（`**` 跨任意层目录，不含 `/` 的模式只匹配顶层，Windows 上不区分大小写）；超过 100 条时截断并注明总数。（2026-11-22 修改：原为 `Path.glob`，它会先钻进 node_modules 等目录再过滤，且 Python 3.10 不支持绝对模式）
+- **路径显示**：找文件、搜代码返回的路径都相对于工作目录（目录外的用绝对路径），模型可以直接把它传给 read_file。
 - **`grep`**：`path` 是文件就只搜这个文件；是目录则用 `os.walk` 遍历并原地剪掉 `SKIP_DIRS`；`glob` 参数用 `fnmatch` 匹配文件名。跳过二进制文件，超过 5 MB 的文件跳过并注明。逐行 `rx.search`，到 100 条命中即停止，注明「已截断」。
 
 ### `mycoder.agent`

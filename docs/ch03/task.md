@@ -236,7 +236,7 @@
 1. `GlobTool`：`name="glob"`、`display_name="Glob"`、`key_param="pattern"`；Schema：`pattern`(必填，例如 `**/*.py`)、`path`(起始目录，默认工作目录)。
 2. `run`（放在 to_thread 中，带取消标志）：
    - 起始目录不存在或不是目录 → error
-   - 遍历 `root.glob(pattern)`：只保留文件；相对 root 的路径中任一段在 `SKIP_DIRS` 里就跳过；每处理一项检查取消标志
+   - （2026-11-22 修改）用 `text.walk_files`（`os.walk` + 原地剪掉 `SKIP_DIRS`）遍历，相对 root 的 `/` 分隔路径与 `text.glob_to_regex(pattern)` 匹配；每处理一项检查取消标志；结果路径相对于工作目录
    - 模式非法（`ValueError` / `NotImplementedError`）→ error「非法的 glob 模式：{e}」
 3. 结果按路径排序；超过 `GLOB_MAX_RESULTS` 时只保留前 100 条，注明「共 {n} 个，只显示前 100 个，可缩小 pattern 或指定 path」。没有结果时 content 和 summary 都是「无匹配」（不是错误）。summary：「找到 {n} 个文件」。
 4. 测试（AC6、AC14）：`**/*.py` 找到嵌套的全部 .py 文件；`.git`、`.venv`、`node_modules` 下的文件不出现；无匹配返回「无匹配」且不是错误；起始目录不存在报错；150 个文件时截断并注明；path 参数生效。
