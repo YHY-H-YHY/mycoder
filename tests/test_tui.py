@@ -6,8 +6,10 @@ from rich.text import Text
 from textual.app import App
 from textual.widgets import OptionList
 
+from mycoder.agent.loop import CANCELLED_RESULT, Mode
 from mycoder.config import AppConfig
-from mycoder.providers.base import ChatMessage, TextDelta, ThinkingDelta
+from mycoder.prompts import EXECUTE_DIRECTIVE, PLAN_MODE_REMINDER
+from mycoder.providers.base import ChatMessage, TextDelta, ThinkingDelta, UsageEvent
 from mycoder.providers.errors import (
     AuthError,
     RateLimitError,
@@ -21,12 +23,14 @@ from mycoder.tui.widgets import (
     PLACEHOLDER,
     AssistantMessage,
     Banner,
+    ModeNotice,
     PromptInput,
     ReadyLine,
     StatusBar,
+    StopNotice,
     UserMessage,
 )
-from tests.conftest import HANG, provider_cfg
+from tests.conftest import HANG, calls_event, provider_cfg
 
 SIZE = (100, 40)
 CWD = Path("D:/work/demo")
@@ -309,3 +313,200 @@ async def test_scroll_not_forced_when_reading_up(fake_protocol):
         await wait_idle(pilot)
         await pilot.pause(0.1)
         assert app.chat.scroll_y == 0
+
+
+# ---- ch04 T17: Esc / Ctrl+C ----
+
+def scripted(app, *requests):
+    provider = app.agent.provider
+    provider.per_request = True
+    provider.script = list(requests)
+    return provider
+
+
+@pytest.mark.parametrize("key", ["escape", "ctrl+c"])
+async def test_key_cancels_running_turn(fake_protocol, key):
+    fake_protocol.script[:] = [TextDelta("流式中"), HANG]
+    app = make_app()
+    async with app.run_test(size=SIZE) as pilot:
+        await submit(pilot, "hi")
+        view = app.query_one(AssistantMessage)
+        await wait_for(pilot, lambda: "流式中" in view.buffer)
+        await pilot.press(key)
+        await wait_for(pilot, lambda: not app.busy, timeout=1.0)
+        await pilot.pause()
+        [notice] = view.query(StopNotice)
+        assert plain(notice) == "⚠ 已取消"
+        assert app.is_running
+        assert app.agent.history == []  # the half reply of the first iteration is dropped
+
+        fake_protocol.script[:] = [TextDelta("好的")]
+        await submit(pilot, "继续")
+        await wait_idle(pilot)
+        assert app.query(AssistantMessage).last().buffer == "好的"
+        assert fake_protocol.requests[-1][1] == [ChatMessage("user", "继续")]
+
+
+async def test_escape_when_idle_does_nothing(fake_protocol):
+    app = make_app()
+    async with app.run_test(size=SIZE) as pilot:
+        await pilot.pause()
+        await pilot.press("escape")
+        await pilot.pause()
+        assert app.is_running
+        assert not app.query(StopNotice)
+
+
+async def test_escape_still_closes_provider_select(fake_protocol):
+    app = make_app("a", "b")
+    async with app.run_test(size=SIZE) as pilot:
+        await pilot.pause()
+        assert isinstance(app.screen, ProviderSelectScreen)
+        await pilot.press("escape")
+        await pilot.pause()
+    assert not app.is_running
+
+
+async def test_escape_stops_a_long_command(fake_protocol, tmp_path):
+    import sys
+    import time
+
+    command = "Start-Sleep 30" if sys.platform == "win32" else "sleep 30"
+    app = MyCoderApp(AppConfig([provider_cfg("fake")]), client_factory=DummyClient, cwd=tmp_path)
+    async with app.run_test(size=SIZE) as pilot:
+        await pilot.pause()
+        scripted(app, [calls_event(("b1", "bash", f'{{"command": "{command}"}}'))],
+                 [TextDelta("不会到这里")])
+        await submit(pilot, "睡一会")
+        view = app.query_one(AssistantMessage)
+        await wait_for(pilot, lambda: len(view.tool_lines) == 1)
+        await pilot.pause(0.5)  # let the shell start
+        t0 = time.monotonic()
+        await pilot.press("escape")
+        await wait_for(pilot, lambda: not app.busy, timeout=2.0)
+        assert time.monotonic() - t0 < 1.5
+        await pilot.pause()
+        [line] = view.tool_lines
+        assert line.result is not None and line.result.is_error
+        assert "已取消" in line.plain
+        assert [m.content for m in app.agent.history if m.role == "tool"] == [CANCELLED_RESULT]
+
+
+# ---- ch04 T18: /plan and /do ----
+
+async def test_plan_without_task_only_switches(fake_protocol):
+    app = make_app()
+    async with app.run_test(size=SIZE) as pilot:
+        await submit(pilot, "/plan")
+        await pilot.pause()
+        assert app.mode is Mode.PLAN
+        assert "PLAN" in plain(app.query_one("#status-mode"))
+        [notice] = app.query(ModeNotice)
+        assert "计划模式" in plain(notice)
+        assert fake_protocol.requests == []
+        assert not app.query(UserMessage)
+
+
+async def test_plan_then_do(fake_protocol):
+    app = make_app()
+    async with app.run_test(size=SIZE) as pilot:
+        await pilot.pause()
+        provider = scripted(app, [TextDelta("计划：1. …")], [TextDelta("开始执行")])
+        await submit(pilot, "/plan 给项目加日志")
+        await wait_idle(pilot)
+        system, messages, _ = provider.requests[0]
+        assert provider.tool_names[0] == ["read_file", "glob", "grep"]
+        assert system.endswith(PLAN_MODE_REMINDER)
+        assert messages[-1] == ChatMessage("user", "给项目加日志")
+        assert app.query(UserMessage).last().text == "给项目加日志"
+
+        await submit(pilot, "/do")
+        await wait_idle(pilot)
+        assert app.mode is Mode.NORMAL
+        assert "PLAN" not in plain(app.query_one("#status-mode"))
+        system, messages, _ = provider.requests[1]
+        assert len(provider.tool_names[1]) == 6
+        assert PLAN_MODE_REMINDER not in system
+        assert messages[-1] == ChatMessage("user", EXECUTE_DIRECTIVE)
+        assert app.query(UserMessage).last().text == "/do"
+        assert [plain(n) for n in app.query(ModeNotice)][-1] == "已切回执行模式"
+
+
+async def test_plan_mode_persists_across_turns(fake_protocol):
+    fake_protocol.script[:] = [TextDelta("ok")]
+    app = make_app()
+    async with app.run_test(size=SIZE) as pilot:
+        await submit(pilot, "/plan")
+        await submit(pilot, "第一条")
+        await wait_idle(pilot)
+        await submit(pilot, "第二条")
+        await wait_idle(pilot)
+        names = fake_protocol.providers[0].tool_names
+        assert names == [["read_file", "glob", "grep"]] * 2
+
+
+async def test_plan_rejected_while_busy(fake_protocol):
+    fake_protocol.script[:] = [HANG]
+    app = make_app()
+    async with app.run_test(size=SIZE) as pilot:
+        await submit(pilot, "q")
+        assert app.busy
+        await submit(pilot, "/plan")
+        assert app.mode is Mode.NORMAL
+        assert app.prompt.text == "/plan"
+        assert not app.query(ModeNotice)
+
+
+# ---- ch04 T19: usage, progress, tool line order ----
+
+async def test_usage_accumulates_in_status_bar(fake_protocol, tmp_path):
+    (tmp_path / "a.txt").write_text("x\n", encoding="utf-8")
+    app = MyCoderApp(AppConfig([provider_cfg("fake")]), client_factory=DummyClient, cwd=tmp_path)
+    async with app.run_test(size=SIZE) as pilot:
+        await pilot.pause()
+        scripted(app, [calls_event(("r", "read_file", '{"path": "a.txt"}')), UsageEvent(100, 10)],
+                 [TextDelta("完成"), UsageEvent(150, 20)],
+                 [TextDelta("再来"), UsageEvent(300, 5)])
+        await submit(pilot, "q")
+        await wait_idle(pilot)
+        assert plain(app.query_one("#status-usage")).strip() == "↑250 ↓30"
+        await submit(pilot, "q2")
+        await wait_idle(pilot)
+        assert plain(app.query_one("#status-usage")).strip() == "↑550 ↓35"
+
+
+async def test_timer_shows_iteration_number(fake_protocol, tmp_path):
+    (tmp_path / "a.txt").write_text("x\n", encoding="utf-8")
+    app = MyCoderApp(AppConfig([provider_cfg("fake")]), client_factory=DummyClient, cwd=tmp_path)
+    async with app.run_test(size=SIZE) as pilot:
+        await pilot.pause()
+        provider = scripted(app, [calls_event(("r", "read_file", '{"path": "a.txt"}'))],
+                            [TextDelta("第二轮"), HANG])
+        await submit(pilot, "q")
+        view = app.query_one(AssistantMessage)
+        await wait_for(pilot, lambda: "第 2 轮" in plain(view.timer))
+        provider.script[1] = [TextDelta("x")]
+        app.turn.cancel()
+        await wait_idle(pilot)
+        assert "轮" not in plain(view.timer)
+
+
+async def test_concurrent_tool_lines_keep_call_order(fake_protocol, tmp_path):
+    from mycoder.tools import ToolRegistry
+    from tests.conftest import FakeTool
+
+    app = MyCoderApp(AppConfig([provider_cfg("fake")]), client_factory=DummyClient, cwd=tmp_path)
+    async with app.run_test(size=SIZE) as pilot:
+        await pilot.pause()
+        reg = ToolRegistry()
+        reg.register(FakeTool.make("slow", "Slow", result=0.3, read_only=True))
+        reg.register(FakeTool.make("fast", "Fast", result=0.01, read_only=True))
+        app.agent.registry = reg
+        scripted(app, [calls_event(("s", "slow", "{}"), ("f", "fast", "{}"))], [TextDelta("ok")])
+        await submit(pilot, "q")
+        view = app.query_one(AssistantMessage)
+        await wait_for(pilot, lambda: len(view.tool_lines) == 2)
+        await wait_for(pilot, lambda: view.tool_lines[1].result is not None)
+        assert view.tool_lines[0].result is None  # fast finished first, slow still running
+        await wait_idle(pilot)
+        assert [line.plain.split("\n")[0] for line in view.tool_lines] == ["● Slow()", "● Fast()"]
