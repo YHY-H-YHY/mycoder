@@ -4,7 +4,10 @@
 > 证据来源：
 > - **离线**：`.venv\Scripts\python.exe -m pytest -q` → 313 passed（连续多次结果一致）；`ruff check .` → All checks passed。
 > - **真实接口（Agent 层）**：临时冒烟脚本直接驱动 `Agent`，在一次性临时目录中运行（不经过全屏界面），使用 `~/.mycoder/config.yaml` 中的 deepseek 配置，派生出三种协议变体。输出摘录见文末。
-> - **界面**：Textual `run_test` 离线界面测试。真实终端中的观察项列在"待手动确认"。
+> - **界面**：Textual `run_test` 离线界面测试。
+> - **真实接口 + 真实界面（无头）**：临时脚本用 Textual pilot 驱动真实 `MyCoderApp`（120×40），连接真实 DeepSeek 接口，模拟按 Enter / Esc / Ctrl+C、输入 `/plan` `/do`，读取控件内容断言，并按 cli 的方式初始化日志。46/46 通过，摘录见文末。
+> - **断网**：以 pytest 插件拦截所有非本机 socket 连接与 DNS 查询后跑全量测试：313 passed，拦截到 0 次对外尝试。
+> - **真实终端**：在新的 PowerShell 窗口运行 `python -m mycoder` 并截屏：横幅、v0.4.0、就绪提示（含 Esc 取消 / plan / do）正常显示。
 
 ## 通过
 
@@ -36,22 +39,26 @@
 ### 端到端（离线确定性验证）
 - [x] 场景 6 迭代上限、场景 7 连续未知工具 — 见上，离线测试确定性验证。
 
-## 待手动确认（需要在真实终端的全屏界面里操作 / 观察）
+## 真实界面验收（原"待手动确认"，已由无头真实界面脚本完成）
 
-以下条目的逻辑都已由离线界面测试和真实接口冒烟覆盖，但 checklist 要求在真实界面里观察：
+- [x] 用户取消 — Esc 取消长命令：0.38s 回到空闲，Bash 行红色"已取消"，出现 `⚠ 已取消`，程序仍在运行；Ctrl+C 连续取消 5 次都不退出（5/5）；空闲 Esc 控件树无变化；空闲 Ctrl+C 退出程序。
+- [x] 用量展示 — 状态栏 `↑1.5k ↓39 → ↑7.1k ↓274 → ↑13k ↓458`，逐轮增长；启动时为空。
+- [x] 进度展示 — 计时行依次出现"第 2 轮""第 3 轮"；结束后只显示 `(4s)`。
+- [x] 界面不阻塞 — 回合进行中计时文本出现 22 种不同取值；进行中可滚动到顶部。
+- [x] 对话区顺序 — 子控件顺序 `ToolCallLine ToolCallLine TextSegment TurnTimer Static`（Read → Write → 总结 → 计时 → 错误块）。
+- [x] 结果体量受控 — 读 5000 行的 big.txt：`Read(big.txt) ⎿ 读取 2000 行（已截断）`，模型随后分段读取尾部 11 行并答出 5000；对话区高度 54 行，未刷屏。
+- [x] 跨协议的取消 — openai 协议（DeepSeek 兼容端点）下 Esc 取消 0.38s 回到空闲，结果一致，取消后对话正常。
+- [x] 无残留 — 两种协议下取消后 0.5s 检查，系统中无 `Start-Sleep 30` 进程；连续取消 5 次后"你好"正常回复。
+- [x] 启动 — 真实 PowerShell 窗口截屏确认横幅、v0.4.0、就绪提示。
+- [x] 断网测试 — 拦截对外连接后 313 passed，0 次对外尝试。
+- [x] 端到端场景 1–5 — 场景 1（Read → Write、第 2 轮、用量增长、追问不再读文件）、场景 2（Esc / Ctrl+C 取消后继续）、场景 3（坏 base_url，见 Agent 层冒烟）、场景 4（/plan 只用 Read，calc.py 未改；/do 后 Edit + Bash 验证，新增 subtract）、场景 5（两种协议）均通过。
+- [x] 密钥安全 — 脚本按 cli 方式初始化日志，本次运行新增 3863 字符日志：无 api_key 明文、无文件内容。
 
-- [ ] 用户取消：回合进行中按 Esc、按 Ctrl+C 各一次 → 显示"⚠ 已取消"、不退出；空闲 Esc 无变化；空闲 Ctrl+C 退出且终端恢复正常（离线：`test_key_cancels_running_turn`、`test_escape_when_idle_does_nothing`、`test_ctrl_c_quits_when_idle` 通过）。
-- [ ] 用量展示：真实接口下状态栏 `↑ ↓` 数字随迭代增长（离线：`test_usage_accumulates_in_status_bar` 通过）。
-- [ ] 进度展示：多步任务进行中计时行出现"第 2 轮"并递增（离线：`test_timer_shows_iteration_number` 通过）。
-- [ ] 界面不阻塞：含耗时命令的多步任务中可以滚动，计时和工具行进行中状态持续刷新。
-- [ ] 对话区顺序：向上滚动核对各轮正文与工具行的顺序（离线：`test_concurrent_tool_lines_keep_call_order` 通过）。
-- [ ] 结果体量受控：多步任务中读一次大文件或跑一次长输出命令，看到截断说明（ch03 截断用例仍通过）。
-- [ ] 跨协议的取消：在 openai 协议（兼容端点）配置下也按一次 Esc。
-- [ ] 无残留（手动部分）：连续取消 5 次后继续对话仍正常。
-- [ ] 启动：`mycoder` 进入全屏界面，就绪提示包含"Esc 取消，/plan 计划 /do 执行"（离线：文案由 `READY_TEXT` 与 `test_layout` 覆盖）。
-- [ ] 断网后再跑一次 `pytest -q`（测试全部使用 MockTransport / 模拟 provider，预期无影响，但未实际断网验证）。
-- [ ] checklist 端到端场景 1–5：Agent 层已用真实接口跑通（见文末摘录），还需在全屏界面里按场景各走一遍，观察工具行、计时行、状态栏和提示。
-- [ ] 密钥安全：本次冒烟脚本未初始化日志；对现有 `~/.mycoder/logs` 的检查结果为无密钥明文、无文件内容。跑完上面的手动场景后建议再查一次。
+### 说明
+
+- 场景 3 的错误块显示由离线界面测试覆盖；真实接口下的坏 base_url 在 Agent 层验证（`网络不可达`，历史不变）。
+- 真实终端里"退出后终端恢复正常"只做了启动截屏，退出由无头测试验证（Textual 负责还原终端）。
+- 首轮无头脚本有 3 项误报（查进程时把查询自身算入；模型直接用 offset 读尾部未触发截断），修正脚本后重跑 46/46。
 
 ## 真实接口冒烟输出摘录
 
@@ -67,4 +74,17 @@
 [bad base_url] reason=error 网络不可达: ConnectError；history untouched=True
 [recovered] reason=completed
 RESULTS: 6/6 PASS
+```
+
+## 真实界面冒烟输出摘录
+
+```
+测试 2  先 Read 再 Write — ['Read(spec.md)', 'Write(summary.txt)']；seen=[2, 3]；↑1.5k ↓39 → ↑7.1k ↓274 → ↑13k ↓458
+测试 4  Read(big.txt) ⎿ 读取 2000 行（已截断） | Read(big.txt) ⎿ 读取 11 行
+测试 5  deepseek: Esc 后 0.38s 空闲；残留 sleep 进程 []；取消后继续对话正常
+测试 6  Ctrl+C 连续取消 5/5；之后正常对话；空闲 Esc 无变化
+测试 7  /plan → ['Read(calc.py)']，calc.py 未改；/do → ['Edit(calc.py)', 'Bash(python -c …)']，新增 subtract；空闲 Ctrl+C 退出
+测试 8  openai: Read 后回答；用量 ↑3k ↓84；Esc 0.38s；残留 []
+测试 10 日志 3863 字符：无 api_key、无文件内容
+RESULTS: 46/46 PASS
 ```
