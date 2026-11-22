@@ -5,3 +5,6 @@ __pycache__/
 .ruff_cache/
 dist/
 build/
+
+# local mycoder config holds a plaintext api_key
+mycoder.yaml
