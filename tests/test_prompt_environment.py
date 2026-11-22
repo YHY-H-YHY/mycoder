@@ -15,6 +15,7 @@ def test_render_contains_every_item(tmp_path):
     text = env.render()
     assert text.startswith("# 环境信息")
     assert "快照" in text
+    assert "只有 git 状态可能在会话中变化" in text  # the rest can be used without re-checking
     assert f"- 工作目录：{tmp_path}" in text
     assert "- 操作系统：" in text and "中执行" in text
     assert "- 日期：2026-01-02" in text

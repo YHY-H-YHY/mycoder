@@ -43,9 +43,10 @@ ACTIONS = Module("动作执行", 40, (
 ))
 
 TOOL_USE = Module("工具使用", 50, (
-    "- 读文件用 read_file，按文件名找文件用 glob，搜索代码内容用 grep。"
-    "优先用这些专用工具，不要用 bash 执行 cat、type、ls、dir、find、grep、Select-String "
-    "等命令代替。\n"
+    "- 读文件用 read_file，按文件名找文件或查看目录里有哪些文件用 glob（例如 * 或 **/*），"
+    "搜索代码内容用 grep。"
+    "优先用这些专用工具，不要用 bash 执行 cat、type、ls、dir、Get-ChildItem、find、grep、"
+    "Select-String 等命令代替。\n"
     "- 修改已有文件前，必须先用 read_file 读取它的当前内容。\n"
     "- 修改已有文件用 edit_file 只替换需要改的部分，有几处就分几次调用；"
     "write_file 只用于新建文件或用户明确要求整体重写。\n"
