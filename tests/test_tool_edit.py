@@ -66,3 +66,9 @@ async def test_binary_rejected(ctx, tmp_path):
     (tmp_path / "x.bin").write_bytes(b"ab\x00cd")
     r = await edit(ctx, "x.bin", "ab", "zz")
     assert r.is_error and "不是 UTF-8" in r.content
+
+
+def test_description_requires_read_first():
+    tool = EditFileTool()
+    assert "必须先用 read_file 读取" in tool.description
+    assert tool.parameters["required"] == ["path", "old_string", "new_string"]

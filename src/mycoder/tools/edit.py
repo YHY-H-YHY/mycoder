@@ -17,7 +17,7 @@ class EditFileTool(Tool):
     description = (
         "在文件中把 old_string 精确替换为 new_string。old_string 必须从文件中逐字复制"
         "（包括缩进和空白），并且在文件中只出现一次；不唯一时请加入更多上下文。"
-        "修改前建议先用 read_file 查看文件（注意不要把行号前缀复制进 old_string）。"
+        "修改前必须先用 read_file 读取该文件（注意不要把行号前缀复制进 old_string）。"
     )
     parameters = {
         "type": "object",

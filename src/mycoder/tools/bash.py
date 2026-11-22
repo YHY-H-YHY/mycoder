@@ -37,6 +37,8 @@ class BashTool(Tool):
         + ("Windows 上命令在 PowerShell 中执行。" if IS_WINDOWS else "命令由 /bin/sh 执行。")
         + f"默认超时 {BASH_DEFAULT_TIMEOUT} 秒，可用 timeout 指定（最多 {BASH_MAX_TIMEOUT} 秒），"
         "超时后命令被终止。不支持需要交互输入的命令。"
+        "读文件、找文件、搜索内容请优先用 read_file / glob / grep，"
+        "不要用 bash 执行 cat、type、ls、dir、find、grep、Select-String 等命令代替。"
     )
     parameters = {
         "type": "object",

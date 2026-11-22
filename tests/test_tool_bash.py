@@ -122,3 +122,10 @@ def test_effective_timeout_bounds():
     assert tool.effective_timeout({"timeout": 9999}) == 600
     assert tool.effective_timeout({"timeout": 0}) == 120
     assert tool.effective_timeout({"timeout": -3}) == 1
+
+
+def test_description_prefers_dedicated_tools():
+    tool = BashTool()
+    assert "优先用 read_file / glob / grep" in tool.description
+    assert tool.parameters["required"] == ["command"]
+    assert set(tool.parameters["properties"]) == {"command", "timeout"}
