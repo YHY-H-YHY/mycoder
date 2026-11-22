@@ -8,13 +8,17 @@ from textual._xterm_parser import XTermParser
 from textual.app import App
 
 from mycoder.providers.errors import AuthError
+from mycoder.tools.base import ToolResult
 from mycoder.tui.widgets import (
     PLACEHOLDER,
     AssistantMessage,
     CachedRender,
     ChatMarkdown,
     PromptInput,
+    SkipNotice,
     StatusBar,
+    TextSegment,
+    ToolCallLine,
     TurnTimer,
     UserMessage,
     format_timer,
@@ -74,13 +78,14 @@ async def test_assistant_stream_then_markdown():
         for part in ["# 标题\n", "**粗体** ", "正文"]:
             msg.text(part)
         await pilot.pause()
-        assert isinstance(msg.body.content, Text)
-        assert msg.body.content.plain == "# 标题\n**粗体** 正文"
+        [body] = msg.text_segments
+        assert isinstance(body.content, Text)
+        assert body.content.plain == "# 标题\n**粗体** 正文"
         assert "Imagining" not in plain(msg.timer)
         msg.finished(2.0)
         await pilot.pause()
-        assert isinstance(msg.body.content, CachedRender)
-        assert isinstance(msg.body.content.renderable, Markdown)
+        assert isinstance(body.content, CachedRender)
+        assert isinstance(body.content.renderable, Markdown)
         assert msg.rendered_markdown
         assert plain(msg.timer) == "(2s)"
         assert len(changes) == 4
@@ -127,8 +132,81 @@ async def test_assistant_failed():
         assert msg.error.display
         text = plain(msg.error)
         assert "认证失败" in text and "bad key" in text
-        assert msg.body.content.plain == "半截"
+        [body] = msg.text_segments
+        assert isinstance(body.content, CachedRender)
+        assert msg.buffer == "半截"
         assert plain(msg.timer) == "(1s)"
+
+
+# ---- ch03: tool lines (AC15) ----
+
+async def test_tool_turn_layout_in_time_order():
+    msg = AssistantMessage(clock=FakeClock())
+    async with Harness(msg).run_test() as pilot:
+        msg.started()
+        msg.text("我先看看。")
+        msg.tool_started("c1", "Read", "README.md")
+        await pilot.pause()
+        first = msg.text_segments[0]
+        assert first.closed and isinstance(first.content, CachedRender)
+        [line] = msg.tool_lines
+        assert line.plain == "● Read(README.md)\n  ⎿ 运行中…"
+        assert "Imagining" not in plain(msg.timer)
+
+        msg.tool_finished("c1", ToolResult("...", summary="读取 12 行"))
+        msg.text("代号是青鸟。")
+        msg.finished(3.0)
+        await pilot.pause()
+        assert line.plain == "● Read(README.md)\n  ⎿ 读取 12 行"
+        kinds = [type(w).__name__ for w in msg.children]
+        assert kinds == ["TextSegment", "ToolCallLine", "TextSegment", "TurnTimer", "Static"]
+        assert msg.buffer == "我先看看。\n\n代号是青鸟。"
+        assert msg.rendered_markdown
+        assert "thinking" not in msg.buffer
+
+
+async def test_tool_line_error_and_preview():
+    err = ToolCallLine("1", "Edit", "notes.txt")
+    ok = ToolCallLine("2", "Bash", "git status")
+    async with Harness(err, ok).run_test() as pilot:
+        err.finish(ToolResult.error("old_string 匹配到 2 处，不唯一\n请加上下文"))
+        ok.finish(ToolResult("...", summary="退出码 0", preview=("On branch main", "clean")))
+        await pilot.pause()
+        assert err.plain == "● Edit(notes.txt)\n  ⎿ old_string 匹配到 2 处，不唯一 请加上下文"
+        spans = [s for s in err.content.spans if "red" in str(s.style)]
+        assert spans, "error summary should be red"
+        assert ok.plain == "● Bash(git status)\n  ⎿ 退出码 0\n    On branch main\n    clean"
+
+
+async def test_tool_line_does_not_wrap_on_narrow_screen():
+    line = ToolCallLine("1", "Read", "src/" + "very_long_directory_name/" * 3 + "file.py")
+    async with Harness(line).run_test(size=(30, 10)) as pilot:
+        line.finish(ToolResult("x", summary="读取 2000 行（已截断）" * 3))
+        await pilot.pause()
+        assert line.size.height == 2
+
+
+async def test_skip_notice():
+    msg = AssistantMessage(clock=FakeClock())
+    async with Harness(msg).run_test() as pilot:
+        msg.started()
+        msg.tools_skipped(["Write(a.txt)", "Bash(ls)"])
+        msg.finished(1.0)
+        await pilot.pause()
+        [notice] = msg.query(SkipNotice)
+        assert plain(notice) == "⚠ 单轮工具调用已达上限，以下工具未执行：Write(a.txt), Bash(ls)"
+
+
+async def test_empty_text_segment_not_created_without_text():
+    msg = AssistantMessage(clock=FakeClock())
+    async with Harness(msg).run_test() as pilot:
+        msg.started()
+        msg.tool_started("1", "Glob", "**/*.py")
+        msg.tool_finished("1", ToolResult("无匹配", summary="无匹配"))
+        msg.finished(1.0)
+        await pilot.pause()
+        assert msg.query(TextSegment).nodes == []
+        assert msg.buffer == ""
 
 
 async def test_user_message():

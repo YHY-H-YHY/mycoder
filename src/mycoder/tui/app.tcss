@@ -27,8 +27,22 @@ AssistantMessage {
     margin-bottom: 1;
 }
 
-AssistantMessage > .body {
+AssistantMessage > TextSegment {
     height: auto;
+}
+
+AssistantMessage > TextSegment.after-block {
+    margin-top: 1;
+}
+
+AssistantMessage > ToolCallLine {
+    height: auto;
+    margin-top: 1;
+}
+
+AssistantMessage > SkipNotice {
+    height: auto;
+    margin-top: 1;
 }
 
 TurnTimer {

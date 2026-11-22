@@ -22,6 +22,8 @@ from textual.timer import Timer
 from textual.widgets import Static, TextArea
 
 from mycoder.providers.errors import ProviderError
+from mycoder.tools.base import ToolResult
+from mycoder.tools.text import one_line
 from mycoder.tui.banner import banner_text
 
 SPINNER = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
@@ -151,31 +153,126 @@ class TurnTimer(Static):
         self.update(Text(format_timer(elapsed, self._got_text, False, self._frame)))
 
 
+class TextSegment(Static):
+    """A run of assistant text: plain while streaming, Markdown once closed."""
+
+    def __init__(self, **kwargs) -> None:
+        super().__init__(Text(""), **kwargs)
+        self.buffer = ""
+        self.closed = False
+
+    def append(self, delta: str) -> None:
+        self.buffer += delta
+        self.update(Text(self.buffer))
+
+    def close(self) -> None:
+        if self.closed:
+            return
+        self.closed = True
+        if self.buffer.strip():
+            self.update(CachedRender(ChatMarkdown(self.buffer)))
+
+
+TOOL_RUNNING = "运行中…"
+
+
+class ToolCallLine(Static):
+    """`● Read(README.md)` plus one result line (and an optional short preview)."""
+
+    # Textual ignores Rich's no_wrap; every line is cut with an ellipsis instead of wrapping.
+    DEFAULT_CSS = """
+    ToolCallLine {
+        height: auto;
+        text-wrap: nowrap;
+        text-overflow: ellipsis;
+    }
+    """
+
+    def __init__(self, call_id: str, display_name: str, key_arg: str, **kwargs) -> None:
+        self.call_id = call_id
+        self.label = f"{display_name}({key_arg})"
+        self.result: ToolResult | None = None
+        super().__init__(self._build(), **kwargs)
+
+    @property
+    def plain(self) -> str:
+        return self._build().plain
+
+    def finish(self, result: ToolResult) -> None:
+        self.result = result
+        self.update(self._build())
+
+    def _build(self) -> Text:
+        text = Text(no_wrap=True, overflow="ellipsis")
+        text.append("● ", style="bold cyan")
+        text.append(self.label, style="bold")
+        text.append("\n  ⎿ ", style="dim")
+        result = self.result
+        if result is None:
+            text.append(TOOL_RUNNING, style="dim")
+            return text
+        summary = result.summary or result.content.strip().split("\n", 1)[0]
+        text.append(one_line(summary, 200), style="red" if result.is_error else "dim")
+        for line in result.preview:
+            text.append(f"\n    {line}", style="dim")
+        return text
+
+
+SKIP_PREFIX = "⚠ 单轮工具调用已达上限，以下工具未执行："
+
+
+class SkipNotice(Static):
+    def __init__(self, labels: list[str], **kwargs) -> None:
+        self.labels = list(labels)
+        super().__init__(Text(SKIP_PREFIX + ", ".join(labels), style="yellow"), **kwargs)
+
+
 class AssistantMessage(Vertical):
-    """One assistant reply; implements conversation.TurnView."""
+    """One assistant turn; implements agent.TurnView.
+
+    Children appear in time order: text segments, tool lines and skip notices, with the
+    timer and the error block always at the bottom.
+    """
 
     def __init__(self, on_change: Callable[[], None] | None = None,
                  clock: Callable[[], float] = time.monotonic, **kwargs) -> None:
         super().__init__(**kwargs)
-        self._buffer = ""
         self._markdown = False
         self._on_change = on_change or (lambda: None)
-        self.body = Static(Text(""), classes="body")
+        self._open: TextSegment | None = None
+        self._texts: list[TextSegment] = []
+        self._tools: dict[str, ToolCallLine] = {}
+        self._after_block = False
         self.timer = TurnTimer(clock=clock)
         self.error = Static(Text(""), classes="error")
 
     def compose(self):
-        yield self.body
         yield self.timer
         yield self.error
 
     @property
     def buffer(self) -> str:
-        return self._buffer
+        return "\n\n".join(s.buffer for s in self._texts)
 
     @property
     def rendered_markdown(self) -> bool:
         return self._markdown
+
+    @property
+    def tool_lines(self) -> list[ToolCallLine]:
+        return list(self._tools.values())
+
+    @property
+    def text_segments(self) -> list[TextSegment]:
+        return list(self._texts)
+
+    def _add(self, widget: Static) -> None:
+        self.mount(widget, before=self.timer)
+
+    def _close_text(self) -> None:
+        if self._open is not None:
+            self._open.close()
+            self._open = None
 
     # -- TurnView --
 
@@ -183,19 +280,44 @@ class AssistantMessage(Vertical):
         self.timer.begin()
 
     def text(self, delta: str) -> None:
-        self._buffer += delta
-        self.body.update(Text(self._buffer))
+        if self._open is None:
+            self._open = TextSegment(classes="segment after-block" if self._after_block
+                                     else "segment")
+            self._texts.append(self._open)
+            self._add(self._open)
+        self._open.append(delta)
         self.timer.mark_text()
         self._on_change()
 
+    def tool_started(self, call_id: str, display_name: str, key_arg: str) -> None:
+        self._close_text()
+        line = ToolCallLine(call_id, display_name, key_arg)
+        self._tools[call_id] = line
+        self._add(line)
+        self._after_block = True
+        self.timer.mark_text()
+        self._on_change()
+
+    def tool_finished(self, call_id: str, result: ToolResult) -> None:
+        line = self._tools.get(call_id)
+        if line is not None:
+            line.finish(result)
+        self._on_change()
+
+    def tools_skipped(self, labels: list[str]) -> None:
+        self._close_text()
+        self._add(SkipNotice(labels))
+        self._after_block = True
+        self._on_change()
+
     def finished(self, elapsed: float) -> None:
-        if self._buffer.strip():
-            self.body.update(CachedRender(ChatMarkdown(self._buffer)))
+        self._close_text()
         self._markdown = True
         self.timer.stop(elapsed)
         self._on_change()
 
     def failed(self, error: ProviderError, elapsed: float) -> None:
+        self._close_text()
         self.timer.stop(elapsed)
         message = Text()
         message.append(f"✗ {error.title}：{error.detail}", style="bold red")

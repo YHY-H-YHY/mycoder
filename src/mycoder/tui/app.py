@@ -120,14 +120,15 @@ class MyCoderApp(App[None]):
         follow = self._at_bottom()
         view = AssistantMessage(on_change=self._maybe_scroll)
         chat.mount(UserMessage(text))
-        chat.mount(view)
+        mounting = chat.mount(view)
         self.busy = True
-        self.run_worker(self._turn(text, view), exclusive=True, group="turn")
+        self.run_worker(self._turn(text, view, mounting), exclusive=True, group="turn")
         if follow:
             self.call_after_refresh(chat.scroll_end, animate=False)
 
-    async def _turn(self, text: str, view: AssistantMessage) -> None:
+    async def _turn(self, text: str, view: AssistantMessage, mounting: Any) -> None:
         try:
+            await mounting  # the view mounts tool lines before its timer, so it must exist
             assert self.agent is not None
             await self.agent.run_turn(text, view)
         finally:
