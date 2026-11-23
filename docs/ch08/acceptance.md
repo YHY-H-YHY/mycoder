@@ -4,7 +4,7 @@
 
 ## 结论
 
-checklist 共 61 项，全部通过（61/61）。
+checklist 共 55 项，全部通过（55/55）。
 
 - 离线测试：719 passed、1 skipped（断网插件拦截外部连接 0 次），`ruff check src tests scripts` 无告警。
 - 真机脚本：`scripts/acceptance/ch08/ui_smoke.py` 22/22 PASS。
