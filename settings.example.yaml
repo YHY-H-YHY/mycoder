@@ -1,0 +1,41 @@
+# mycoder 权限配置示例
+#
+# 三层文件，同时生效（规则合并，不是覆盖）：
+#   用户级   ~/.mycoder/settings.yaml              对所有项目生效
+#   项目级   <项目>/.mycoder/settings.yaml          可提交到 git，团队共享
+#   本地级   <项目>/.mycoder/settings.local.yaml    只在本机生效，不要提交；
+#                                                  "永久允许" 会写到这里
+#
+# 合并规则：所有层的规则放在一起判定，deny > ask > allow，与规则在哪一层无关。
+# 例如项目级 deny 了 Read(.env)，本地级再 allow 也不会放行。
+#
+# 规则语法：工具名(模式)，工具名为 Bash / Read / Write / Edit / Glob / Grep。
+#   - 不带括号表示该工具的所有调用，例如 Bash
+#   - Bash 的模式匹配整条命令，* 匹配任意字符；复合命令（&& || ; |）会拆开，
+#     每一段都要被 allow 规则覆盖才算放行
+#   - 文件工具的模式匹配项目内的相对路径：* 不跨目录，** 跨任意层目录
+#
+# 只读工具（Read / Glob / Grep）在项目目录内默认就会放行，allow 规则主要用来
+# 免确认地放行 Bash / Write / Edit；deny / ask 也可以作用于只读工具，例如 Read(.env)。
+#
+# 四档模式（default_mode 取其一，界面里按 Shift+Tab 依次切换）：
+#   default            只读放行，写文件和执行命令都要确认
+#   acceptEdits        只读和写文件放行，执行命令要确认
+#   plan               只开放只读工具，用来先出计划
+#   bypassPermissions  除危险命令黑名单和项目目录限制外，不再询问
+# 优先使用本地级，其次项目级、用户级里设置的 default_mode。
+#
+# 危险命令黑名单（格式化磁盘、递归删除根目录等）和项目目录限制不能通过配置或模式关闭。
+
+default_mode: default
+
+permissions:
+  allow:
+    - Bash(git status)
+    - Bash(git diff*)
+    - Bash(python -m pytest*)
+  ask:
+    - Bash(git push*)
+  deny:
+    - Read(.env)
+    - Write(.env)

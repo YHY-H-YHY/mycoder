@@ -8,3 +8,6 @@ build/
 
 # local mycoder config holds a plaintext api_key
 mycoder.yaml
+
+# per-machine permission rules (written by "永久允许")
+.mycoder/settings.local.yaml
