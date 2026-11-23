@@ -194,6 +194,27 @@ async def test_manual_compact_reenables_auto(tmp_path):
     assert not agent.runtime.estimator.has_anchor  # cleared by the compaction
 
 
+async def test_no_recompaction_of_a_fresh_summary(tmp_path):
+    agent, provider = make(tmp_path, history=long_history())
+    await run_events(agent.start_compact())
+    events = await run_events(agent.start_compact())
+    assert CompactSkipped(NOTHING_TO_COMPACT) in events
+    assert len(summary_requests(provider)) == 1
+
+
+async def test_small_window_recovery_stays_under_budget(tmp_path):
+    big = tmp_path / "big.py"
+    big.write_text("x = 1\n" * 20_000, encoding="utf-8")
+    agent, _ = make(tmp_path, window=40_000, history=long_history())
+    agent.runtime.touch_file(big.resolve())
+    await run_events(agent.start_compact())
+    head = agent.history[0].content
+    assert "### big.py" in head and "(content truncated)" in head
+    # files budget: half the 7000-token threshold = 3500 tokens = 12250 characters
+    block = head.split("### big.py\n```\n", 1)[1].split("\n(content truncated)", 1)[0]
+    assert len(block) == 12250
+
+
 async def test_manual_compact_short_history(tmp_path):
     agent, provider = make(tmp_path, history=long_history(1, 10))
     before = list(agent.history)

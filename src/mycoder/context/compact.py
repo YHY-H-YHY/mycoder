@@ -76,10 +76,19 @@ def group_messages(history: Sequence[ChatMessage]) -> list[list[ChatMessage]]:
     return groups
 
 
+def is_compaction_head(m: ChatMessage) -> bool:
+    """The summary message or the acknowledgement written by an earlier compaction."""
+    if m.role == "user":
+        return m.content.startswith(BOUNDARY_NOTICE)
+    return m.role == "assistant" and not m.tool_calls and m.content == ACK_TEXT
+
+
 def split_history(history: Sequence[ChatMessage]
                   ) -> tuple[list[ChatMessage], list[ChatMessage]] | None:
     """``(old, tail)``: the shortest group-aligned tail with at least 10000 tokens and at
-    least 5 messages is kept verbatim. None when nothing would be left to summarize."""
+    least 5 messages is kept verbatim. None when nothing would be left to summarize, or
+    when the old part is only the previous compaction's summary (re-summarizing it would
+    gain nothing and, with a small window, repeat on every request)."""
     groups = group_messages(history)
     tokens = 0
     count = 0
@@ -91,6 +100,8 @@ def split_history(history: Sequence[ChatMessage]
     if cut == 0:
         return None
     old = [m for g in groups[:cut] for m in g]
+    if all(is_compaction_head(m) for m in old):
+        return None
     tail = [m for g in groups[cut:] for m in g]
     return old, tail
 

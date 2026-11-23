@@ -69,6 +69,17 @@ def test_split_tail_rules():
     assert all(m.tool_call_id in ids for m in tail if m.role == "tool")
 
 
+def test_split_skips_when_old_is_only_previous_summary():
+    tail = []
+    for i in range(3):
+        tail += exchange(20_000, i)
+    head = assemble("S", "R" * 50_000, [user("x")])[:2]  # summary + ack
+    assert split_history(head + tail[-5:]) is None
+    # once real messages are pushed out of the tail, compaction is possible again
+    old, _ = split_history(head + tail)
+    assert old[:2] == head and len(old) > 2
+
+
 def test_split_needs_five_messages_even_if_tokens_reached():
     history = [user("a"), asst("b"), user("c"), asst("d"), user("e"),
                asst("x" * 100_000)]

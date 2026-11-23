@@ -34,7 +34,7 @@ from mycoder.agent.events import (
 from mycoder.agent.executor import execute_batched
 from mycoder.context.compact import CompactError, Trigger, assemble, split_history, summarize
 from mycoder.context.offload import OffloadOutcome, offload_results
-from mycoder.context.recovery import build_recovery
+from mycoder.context.recovery import build_recovery, files_budget
 from mycoder.context.session import SessionRuntime
 from mycoder.context.tokens import request_chars
 from mycoder.conversation import Conversation
@@ -310,7 +310,8 @@ class Agent:
         for u in usages:  # counted in the status bar, never used as the anchor
             emit(UsageReport(u.input_tokens, u.output_tokens, u.cache_hit_tokens))
         recovery = await asyncio.to_thread(build_recovery, rt.recent_files(),
-                                           [t.name for t in tools], self.ctx.cwd)
+                                           [t.name for t in tools], self.ctx.cwd,
+                                           files_budget(self.window))
         self.conversation.replace(assemble(summary, recovery, tail))
         rt.estimator.reset()
         rt.record_success(manual=trigger is Trigger.MANUAL)

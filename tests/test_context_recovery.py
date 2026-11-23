@@ -1,6 +1,23 @@
 from pathlib import Path
 
-from mycoder.context.recovery import FILE_MAX_CHARS, TRUNCATED, build_recovery
+from mycoder.context.recovery import FILE_MAX_CHARS, TRUNCATED, build_recovery, files_budget
+
+
+def test_files_budget():
+    assert files_budget(128_000) == 25_000  # 5 x 5000
+    assert files_budget(40_000) == 3500  # half of the 7000 threshold
+
+
+def test_total_budget_limits_files(tmp_path: Path):
+    files = []
+    for name in "abc":
+        f = tmp_path / f"{name}.txt"
+        f.write_text(name * 3000, encoding="utf-8")
+        files.append(f)
+    text = build_recovery(files, [], tmp_path, budget_tokens=1000)  # 3500 chars
+    assert "a" * 3000 in text
+    assert "b" * 500 in text and "b" * 501 not in text and TRUNCATED in text
+    assert "### c.txt" not in text
 
 
 def test_files_and_tools(tmp_path: Path):
