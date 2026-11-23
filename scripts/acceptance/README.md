@@ -1,0 +1,29 @@
+# 验收脚本
+
+各章端到端验收用的脚本，不属于 pytest 测试套件。
+
+- 会调用真实模型接口：读取 `~/.mycoder/config.yaml` 里的第一个 provider，产生少量 token 费用。
+- 每个场景都用临时项目目录。ch06、ch07 的权限配置和 MCP 用户级配置用隔离的临时 home，不读写真实的 `~/.mycoder/settings.yaml`。
+- 只打印 PASS/FAIL 和必要的摘要，不打印文件内容、提示词、凭据或 api_key。
+- 截图、报告等输出写在脚本所在目录，已被 `.gitignore` 忽略。
+
+在仓库根目录、用 venv 的 Python 运行：
+
+```bat
+set PYTHONIOENCODING=utf-8
+.venv\Scripts\python.exe scripts\acceptance\ch07\ui_smoke.py          :: 全部场景
+.venv\Scripts\python.exe scripts\acceptance\ch07\ui_smoke.py s9       :: 只跑一个场景
+```
+
+| 目录 | 内容 |
+|---|---|
+| `ch05/` | `ui_smoke.py`：系统提示与环境信息的 TUI 场景；`compare.py`：新旧系统提示的效果对比；`env_probe.py`：环境信息探测；`nonet.py`：断网 pytest 插件 |
+| `ch06/` | `ui_smoke.py`：权限系统场景（模式切换、待批准块、黑名单、沙箱、永久允许）。危险命令另有一层保护钩子，绝不会真正执行 |
+| `ch07/` | `ui_smoke.py`：MCP 场景 1–11；`http_server.py`：场景 9 用的本地 HTTP MCP server；`everything_probe.py`：可选的 server-everything 连接探测（需要 Node）；`send_ctrl_c.py`、`echo_pids.ps1`：场景 12 真实终端里的退出和残留进程检查 |
+
+断网跑全量测试：
+
+```bat
+set PYTHONPATH=scripts\acceptance\ch05
+.venv\Scripts\python.exe -m pytest -q -p nonet
+```

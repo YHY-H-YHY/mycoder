@@ -1,7 +1,7 @@
 # mycoder ch05：系统提示工程化 验收报告
 
 > 验收日期：2026-11-23。代码基线：`14283eb`（加本次文档提交）。真实接口为 DeepSeek（`deepseek-chat`）；"openai 协议"为临时配置 `protocol: openai` 指向 DeepSeek 接口。
-> 验收脚本放在 `%TEMP%\mycoder_ch05_smoke\`（不入库）：`ui_smoke.py`（无头真实界面 + 真实接口）、`compare.py`（新旧提示对比）、`env_probe.py`（环境措辞探针）、`nonet.py`（断网插件）。
+> 验收脚本放在 `scripts/acceptance/ch05/`：`ui_smoke.py`（无头真实界面 + 真实接口）、`compare.py`（新旧提示对比）、`env_probe.py`（环境措辞探针）、`nonet.py`（断网插件）。
 
 ## 结论
 

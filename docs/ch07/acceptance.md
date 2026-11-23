@@ -2,7 +2,7 @@
 
 > 验收日期 2026-11-23，版本 0.7.0。每一项都先运行、看输出，再下结论。
 > 端到端场景用两种方式实跑：
-> - 真实 DeepSeek 接口 + Textual 无头驱动（`%TEMP%\mycoder_ch07_smoke\ui_smoke.py`，不在仓库里）；
+> - 真实 DeepSeek 接口 + Textual 无头驱动（`scripts/acceptance/ch07/ui_smoke.py`）；
 > - 在真实控制台里运行 `mycoder.exe`。
 >
 > 项目根和用户级 home 都是临时目录。脚本只打印结果，不打印文件内容、提示词、凭据或 api_key。
