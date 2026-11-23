@@ -11,3 +11,6 @@ mycoder.yaml
 
 # per-machine permission rules (written by "永久允许")
 .mycoder/settings.local.yaml
+
+# per-session offloaded tool results (ch08)
+.mycoder/sessions/

@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "mycoder"
-version = "0.7.0"
+version = "0.8.0"
 description = "A command-line AI coding agent (agent loop, tools, engineered system prompt)"
 readme = "README.md"
 requires-python = ">=3.10"
