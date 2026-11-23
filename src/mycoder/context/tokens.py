@@ -58,6 +58,12 @@ class TokenEstimator:
         self._tokens = None
         self._chars = 0
 
+    def tokens_per_char(self) -> float | None:
+        """The server-measured ratio at the anchor, or None without one."""
+        if self._tokens is None or self._chars <= 0:
+            return None
+        return self._tokens / self._chars
+
     def estimate(self, request_chars: int) -> int:
         if self._tokens is None:
             return chars_to_tokens(request_chars)

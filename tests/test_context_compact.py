@@ -81,10 +81,21 @@ def test_split_skips_when_old_is_only_previous_summary():
 
 
 def test_split_needs_five_messages_even_if_tokens_reached():
-    history = [user("a"), asst("b"), user("c"), asst("d"), user("e"),
+    big = "a" * 10_000
+    history = [user(big), asst("b"), user("c"), asst("d"), user("e"),
                asst("x" * 100_000)]
     old, tail = split_history(history)
-    assert len(tail) == 5 and old == [user("a")]
+    assert len(tail) == 5 and old == [user(big)]
+
+
+def test_split_none_when_old_part_is_tiny():
+    history = [user("just a short request")]
+    for i in range(3):
+        history += [asst("", [call(i)]), res(i, "r" * 40_000)]
+    assert split_history(history) is None  # summarizing one short line gains nothing
+    history = [user("q" * 7_000)] + history[1:]
+    old, _ = split_history(history)
+    assert old == [history[0]]
 
 
 # ---- transcript and parsing ----

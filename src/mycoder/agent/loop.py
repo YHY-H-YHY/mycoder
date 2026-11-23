@@ -12,8 +12,10 @@ import contextlib
 import dataclasses
 import json
 import logging
+import math
 import time
 from collections.abc import AsyncIterator, Callable, Sequence
+from pathlib import Path
 
 from mycoder.agent import collector
 from mycoder.agent.collector import Reply
@@ -33,6 +35,7 @@ from mycoder.agent.events import (
 )
 from mycoder.agent.executor import execute_batched
 from mycoder.context.compact import CompactError, Trigger, assemble, split_history, summarize
+from mycoder.context.limits import RECENT_FILES_MAX
 from mycoder.context.offload import OffloadOutcome, offload_results
 from mycoder.context.recovery import build_recovery, files_budget
 from mycoder.context.session import SessionRuntime
@@ -309,18 +312,48 @@ class Agent:
             return False
         for u in usages:  # counted in the status bar, never used as the anchor
             emit(UsageReport(u.input_tokens, u.output_tokens, u.cache_hit_tokens))
-        recovery = await asyncio.to_thread(build_recovery, rt.recent_files(),
+        # Files whose reads or edits stay verbatim in the tail are not attached twice.
+        in_tail = self._paths_in(tail)
+        files = [p for p in rt.recent_files(limit=len(in_tail) + RECENT_FILES_MAX)
+                 if p not in in_tail][:RECENT_FILES_MAX]
+        recovery = await asyncio.to_thread(build_recovery, files,
                                            [t.name for t in tools], self.ctx.cwd,
                                            files_budget(self.window))
+        ratio = rt.estimator.tokens_per_char()  # measured by the server, before the reset
         self.conversation.replace(assemble(summary, recovery, tail))
         rt.estimator.reset()
         rt.record_success(manual=trigger is Trigger.MANUAL)
         after = self._estimate(tools, pending)
+        if ratio is not None:  # report "after" on the same scale as "before"
+            chars = request_chars(self.system, tools, [*self.conversation.history, *pending])
+            after = math.ceil(chars * ratio)
         emit(CompactFinished(trigger, before, after))
         log.info("compact %s ok: %d -> %d tokens, %d -> %d messages, %.1fs", trigger.value,
                  before, after, len(old) + len(tail), len(self.conversation.history),
                  self._clock() - t0)
         return True
+
+    def _resolve(self, raw: str) -> Path:
+        path = self.ctx.resolve(raw)
+        with contextlib.suppress(OSError):
+            path = path.resolve()
+        return path
+
+    def _paths_in(self, messages: Sequence[ChatMessage]) -> set[Path]:
+        """Files named by the file-tool calls among ``messages``."""
+        out: set[Path] = set()
+        for m in messages:
+            for call in m.tool_calls:
+                if call.name not in FILE_TOOLS:
+                    continue
+                try:
+                    args = json.loads(call.arguments or "{}")
+                except ValueError:
+                    continue
+                raw = args.get("path") if isinstance(args, dict) else None
+                if isinstance(raw, str) and raw:
+                    out.add(self._resolve(raw))
+        return out
 
     def _after_tools(self, prepared: list[PreparedCall], results: list[ToolResult | None],
                      outcome: OffloadOutcome) -> None:
@@ -332,10 +365,7 @@ class Agent:
                 continue
             raw = p.args.get("path")
             if isinstance(raw, str) and raw:
-                path = self.ctx.resolve(raw)
-                with contextlib.suppress(OSError):
-                    path = path.resolve()
-                self.runtime.touch_file(path)
+                self.runtime.touch_file(self._resolve(raw))
 
     def _prepare(self, call: ToolCall, mode: Mode) -> PreparedCall:
         prepared = self.registry.prepare(call)

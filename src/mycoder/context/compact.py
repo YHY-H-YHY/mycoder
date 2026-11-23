@@ -8,6 +8,7 @@ from collections.abc import Sequence
 from enum import Enum
 
 from mycoder.context.limits import (
+    MIN_COMPACT_TOKENS,
     PTL_DROP_FRACTION,
     PTL_SINGLE_DROPS,
     TAIL_MIN_MESSAGES,
@@ -86,9 +87,10 @@ def is_compaction_head(m: ChatMessage) -> bool:
 def split_history(history: Sequence[ChatMessage]
                   ) -> tuple[list[ChatMessage], list[ChatMessage]] | None:
     """``(old, tail)``: the shortest group-aligned tail with at least 10000 tokens and at
-    least 5 messages is kept verbatim. None when nothing would be left to summarize, or
-    when the old part is only the previous compaction's summary (re-summarizing it would
-    gain nothing and, with a small window, repeat on every request)."""
+    least 5 messages is kept verbatim. None when nothing would be left to summarize, when
+    the old part is under 2000 tokens (a summary would not be smaller), or when it is only
+    the previous compaction's summary (re-summarizing it would gain nothing and, with a
+    small window, repeat on every request)."""
     groups = group_messages(history)
     tokens = 0
     count = 0
@@ -101,6 +103,8 @@ def split_history(history: Sequence[ChatMessage]
         return None
     old = [m for g in groups[:cut] for m in g]
     if all(is_compaction_head(m) for m in old):
+        return None
+    if chars_to_tokens(sum(message_chars(m) for m in old)) < MIN_COMPACT_TOKENS:
         return None
     tail = [m for g in groups[cut:] for m in g]
     return old, tail

@@ -20,6 +20,7 @@ set PYTHONIOENCODING=utf-8
 | `ch05/` | `ui_smoke.py`：系统提示与环境信息的 TUI 场景；`compare.py`：新旧系统提示的效果对比；`env_probe.py`：环境信息探测；`nonet.py`：断网 pytest 插件 |
 | `ch06/` | `ui_smoke.py`：权限系统场景（模式切换、待批准块、黑名单、沙箱、永久允许）。危险命令另有一层保护钩子，绝不会真正执行 |
 | `ch07/` | `ui_smoke.py`：MCP 场景 1–11；`http_server.py`：场景 9 用的本地 HTTP MCP server；`everything_probe.py`：可选的 server-everything 连接探测（需要 Node）；`send_ctrl_c.py`、`echo_pids.ps1`：场景 12 真实终端里的退出和残留进程检查 |
+| `ch08/` | `ui_smoke.py`：上下文管理场景 e1（小窗口自动压缩）、e2（大工具结果落盘）、e3（`/compact` 与未知命令）、e4（非法 `context_window` 启动报错），最后扫描日志 |
 
 断网跑全量测试：
 

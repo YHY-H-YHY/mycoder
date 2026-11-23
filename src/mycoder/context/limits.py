@@ -13,6 +13,7 @@ COMPACT_RESERVE_TOKENS = 33_000  # compact when the estimate reaches window - re
 MIN_CONTEXT_WINDOW = 40_000  # F2-3: smaller windows cannot hold the reserve
 TAIL_MIN_TOKENS = 10_000  # the recent tail kept verbatim: at least this many tokens...
 TAIL_MIN_MESSAGES = 5  # ...and at least this many messages
+MIN_COMPACT_TOKENS = 2000  # an old part smaller than this is not worth a summary request
 PTL_SINGLE_DROPS = 3  # summary request too long: drop one oldest group this many times...
 PTL_DROP_FRACTION = 0.2  # ...then this fraction (rounded up) per retry
 MAX_AUTO_FAILURES = 3  # circuit breaker for automatic compaction

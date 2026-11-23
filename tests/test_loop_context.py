@@ -269,6 +269,33 @@ async def test_recovery_has_recent_files_and_tools(tmp_path):
     assert "read_file, write_file, edit_file, bash, glob, grep" in head
 
 
+async def test_recovery_skips_files_already_in_tail(tmp_path):
+    (tmp_path / "b.txt").write_text("bee\n", encoding="utf-8")
+    history = long_history()
+    # the kept tail ends with a read of a.txt
+    history += [ChatMessage("user", "看 a.txt"),
+                ChatMessage("assistant", "", tool_calls=(
+                    ToolCall("ra", "read_file", '{"path": "a.txt"}'),)),
+                ChatMessage("tool", "     1\thello", tool_call_id="ra"),
+                ChatMessage("assistant", "读完了")]
+    agent, _ = make(tmp_path, history=history)
+    agent.runtime.touch_file((tmp_path / "b.txt").resolve())
+    agent.runtime.touch_file((tmp_path / "a.txt").resolve())
+    await run_events(agent.start_compact())
+    head = agent.history[0].content
+    assert "### b.txt" in head and "### a.txt" not in head
+    assert any(m.tool_call_id == "ra" for m in agent.history)  # still in the tail
+
+
+async def test_after_uses_measured_ratio(tmp_path):
+    agent, _ = make(tmp_path, history=long_history())
+    agent.runtime.estimator.anchor(10_000, 70_000)  # 7 characters per token, measured
+    events = await run_events(agent.start_compact())
+    done = next(e for e in events if isinstance(e, CompactFinished))
+    chars_estimate = -(-sum(len(m.content) for m in agent.history) // 3.5)
+    assert done.after < chars_estimate  # scaled by the measured ratio, not by 3.5
+
+
 async def test_plan_mode_recovery_lists_read_only_tools(tmp_path):
     agent, _ = make(tmp_path, history=long_history())
     await run_events(agent.start_compact(Mode.PLAN))
