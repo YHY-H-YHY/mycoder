@@ -104,7 +104,7 @@ def test_bad_layer_is_skipped(home, root, text):
 
 
 def test_expansion(home, root, monkeypatch):
-    monkeypatch.setenv("MY_TOKEN", "secret-value-123")
+    monkeypatch.setenv("MY_TOKEN", "s3cr3t-val")
     monkeypatch.delenv("NOPE_VAR", raising=False)
     project(root, {
         "s": stdio("${MY_TOKEN}", args=["${MY_TOKEN}"],
@@ -114,17 +114,17 @@ def test_expansion(home, root, monkeypatch):
     })
     cfg = load_mcp_config(root, home=home)
     s, h = cfg.servers["s"], cfg.servers["h"]
-    assert dict(s.env) == {"T": "secret-value-123", "U": "a--b", "V": ""}
+    assert dict(s.env) == {"T": "s3cr3t-val", "U": "a--b", "V": ""}
     assert s.command == "${MY_TOKEN}" and s.args == ("${MY_TOKEN}",)  # never expanded
     assert h.url == "http://x/${MY_TOKEN}"
-    assert dict(h.headers) == {"Authorization": "Bearer secret-value-123", "X": ""}
+    assert dict(h.headers) == {"Authorization": "Bearer s3cr3t-val", "X": ""}
     # one warning per (server, variable), naming the variable, never a value
     assert sorted(cfg.warnings) == sorted([
         "MCP server h 引用的环境变量 ${NOPE_VAR} 未定义，按空串处理",
         "MCP server s 引用的环境变量 ${NOPE_VAR} 未定义，按空串处理",
     ])
-    assert "secret-value-123" not in " ".join(cfg.warnings)
-    assert "secret-value-123" not in repr(s) + repr(h)
+    assert "s3cr3t-val" not in " ".join(cfg.warnings)
+    assert "s3cr3t-val" not in repr(s) + repr(h)
 
 
 @pytest.mark.parametrize("bad, reason", [

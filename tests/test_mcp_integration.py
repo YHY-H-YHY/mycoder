@@ -223,7 +223,7 @@ GOOD = """\
 providers:
   - name: user
     protocol: deepseek
-    api_key: sk-test-1234567890
+    api_key: fake-key-for-tests
     model: deepseek-chat
 """
 
