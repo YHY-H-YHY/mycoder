@@ -42,3 +42,13 @@ def project_settings_path(root: Path) -> Path:
 
 def local_settings_path(root: Path) -> Path:
     return root / ".mycoder" / "settings.local.yaml"
+
+
+# MCP (ch07): project-level server list; the user level is the mcp_servers section of
+# user_config_path(). Server stderr goes to one log file per server.
+def project_mcp_config_path(root: Path) -> Path:
+    return root / ".mycoder.yaml"
+
+
+def mcp_logs_dir() -> Path:
+    return logs_dir() / "mcp"

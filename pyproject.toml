@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "mycoder"
-version = "0.6.0"
+version = "0.7.0"
 description = "A command-line AI coding agent (agent loop, tools, engineered system prompt)"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -13,6 +13,8 @@ dependencies = [
     "textual>=1.0",
     "rich>=13.7",
     "PyYAML>=6.0",
+    "mcp>=2.3,<3",
+    "httpx2>=2.10",
 ]
 
 [project.optional-dependencies]

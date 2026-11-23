@@ -1,0 +1,37 @@
+# mycoder MCP server 配置示例（ch07）
+#
+# 放置位置（两层，按 server 名合并）：
+#   用户级：~/.mycoder/config.yaml 里的 mcp_servers 段（与 providers 同一个文件）
+#   项目级：<项目根>/.mycoder.yaml（可以提交到仓库）
+# 同名 server 时，项目级整体覆盖用户级，不做字段级合并。
+#
+# 每个 server 必须写 type：
+#   stdio：必填 command；可选 args（字符串列表）、env（字符串映射）
+#   http ：必填 url；可选 headers（字符串映射）
+#
+# 密钥不要写进文件：env / headers 的值可以写 ${VAR}，启动时从环境变量取值；
+# 未定义的变量按空串处理并告警。command / args / 名字里的 ${VAR} 不会展开。
+#
+# 工具在 mycoder 里的名字是 mcp__<server>__<tool>。默认每次调用都询问，
+# 远端声明只读（readOnlyHint）的工具直接放行。可以在 .mycoder/settings.yaml 里写规则：
+#   permissions:
+#     allow: [mcp__github__*]          # 放行 github server 的全部工具
+#     deny:  [mcp__github__delete_*]   # deny 优先
+mcp_servers:
+  github:
+    type: stdio
+    command: npx
+    args: ["-y", "@modelcontextprotocol/server-github"]
+    env:
+      GITHUB_TOKEN: "${GITHUB_TOKEN}"
+
+  local-echo:
+    type: stdio
+    command: python
+    args: ["tests/fixtures/mcp_echo_server.py"]
+
+  example-http:
+    type: http
+    url: "https://mcp.example.com/mcp"
+    headers:
+      Authorization: "Bearer ${EXAMPLE_TOKEN}"
