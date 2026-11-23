@@ -18,6 +18,9 @@ from mycoder.permission.types import Effect
 
 RULE_TOOLS = ("Bash", "Read", "Write", "Edit", "Glob", "Grep")
 _RULE_RE = re.compile(rf"^({'|'.join(RULE_TOOLS)})(?:\((.*)\))?$", re.DOTALL)
+# MCP tools (ch07) are matched by name: "mcp__github__create_issue" or "mcp__github__*".
+MCP_RULE = "mcp"
+_MCP_RULE_RE = re.compile(r"^mcp__[A-Za-z0-9_*-]+$")
 _CASE_INSENSITIVE_PATHS = os.name == "nt"
 
 
@@ -30,6 +33,8 @@ class Rule:
 
     @property
     def text(self) -> str:
+        if self.tool == MCP_RULE:
+            return self.pattern or ""
         return self.tool if self.pattern is None else f"{self.tool}({self.pattern})"
 
 
@@ -37,12 +42,13 @@ class Rule:
 class Target:
     """What rules match a call against."""
 
-    kind: Literal["command", "path", "none"]
+    kind: Literal["command", "path", "name", "none"]
     command: str = ""  # command: the full command
     segments: tuple[str, ...] = ()  # command: the split command segments
     path: Path | None = None  # path: the resolved real path
     rel: str = ""  # path: project-relative, "/"-separated, "." for the root
     raw: str = field(default="", compare=False)  # path: the argument as the model gave it
+    name: str = ""  # name: the MCP tool's full name
 
 
 def parse_rule(text: object, effect: Effect, origin: str) -> Rule | None:
@@ -51,6 +57,8 @@ def parse_rule(text: object, effect: Effect, origin: str) -> Rule | None:
         return None
     match = _RULE_RE.match(text.strip())
     if match is None:
+        if _MCP_RULE_RE.match(text.strip()):
+            return Rule(MCP_RULE, text.strip(), effect, origin)
         return None
     tool, pattern = match.group(1), match.group(2)
     if pattern is not None and not pattern.strip():
@@ -183,6 +191,8 @@ class RuleSet:
                     or any(match_command(rule.pattern, s) for s in target.segments))
         if target.kind == "path":
             return match_path(rule.pattern, target.rel)
+        if target.kind == "name":
+            return match_command(rule.pattern, target.name)
         return False
 
     def evaluate(self, tool: str, target: Target) -> tuple[Effect, Rule] | None:

@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import argparse
+import asyncio
 import logging
 import sys
+from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 from mycoder import __version__, paths
 from mycoder.config import ConfigError, load_config, missing_config_message
@@ -41,9 +44,34 @@ def run(argv: list[str] | None = None) -> int:
     log.info("mycoder %s starting; config=%s providers=%d",
              __version__, path, len(config.providers))
 
-    from mycoder.tui.app import MyCoderApp
+    from mycoder.mcp import load_mcp_config
 
-    MyCoderApp(config).run()
+    mcp_config = load_mcp_config(cwd)
+    if mcp_config.servers:
+        print(f"正在连接 {len(mcp_config.servers)} 个 MCP server…", file=sys.stderr, flush=True)
+    return asyncio.run(run_app(config, mcp_config))
+
+
+async def run_app(config: Any, mcp_config: Any, *, app_factory: Callable[..., Any] | None = None,
+                  manager: Any = None) -> int:
+    """Connect the MCP servers, run the TUI and close the connections, all in one event
+    loop: the SDK's streams belong to the loop that created them (ch07 F9 / F11)."""
+    from mycoder.mcp import McpManager
+
+    if app_factory is None:
+        from mycoder.tui.app import MyCoderApp as app_factory
+    manager = manager or McpManager(__version__)
+    try:
+        startup = await manager.start(mcp_config)
+        startup.warnings[:0] = mcp_config.warnings  # config problems first
+        for warning in startup.warnings:
+            print(f"⚠ {warning}", file=sys.stderr, flush=True)  # visible before the TUI
+        if startup.tools:
+            log.info("mcp tools registered: %d", len(startup.tools))
+        app = app_factory(config, extra_tools=startup.tools, notices=startup.notices())
+        await app.run_async()
+    finally:
+        await manager.close()
     return 0
 
 

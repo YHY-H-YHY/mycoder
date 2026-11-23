@@ -19,10 +19,10 @@ def env(home, tmp_path, monkeypatch):
     monkeypatch.chdir(cwd)
     seen = []
 
-    def fake_run(self):
+    async def fake_run_async(self):  # ch07: the app runs inside asyncio.run(run_app(...))
         seen.append(self.config)
 
-    monkeypatch.setattr(MyCoderApp, "run", fake_run)
+    monkeypatch.setattr(MyCoderApp, "run_async", fake_run_async)
     return home, cwd, seen
 
 

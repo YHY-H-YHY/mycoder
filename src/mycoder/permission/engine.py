@@ -14,7 +14,14 @@ from typing import Any
 
 from mycoder import paths
 from mycoder.permission.blacklist import match_blacklist
-from mycoder.permission.rules import Rule, RuleSet, Target, exact_pattern, split_command
+from mycoder.permission.rules import (
+    MCP_RULE,
+    RuleSet,
+    Target,
+    exact_pattern,
+    parse_rule,
+    split_command,
+)
 from mycoder.permission.sandbox import Sandbox
 from mycoder.permission.settings import LoadedSettings, append_allow, load_settings
 from mycoder.permission.types import Category, Choice, Decision, Effect, Mode, Source, Verdict
@@ -36,6 +43,16 @@ WRITE_TOOLS = {"write_file", "edit_file"}
 EXEC_TOOLS = {"bash"}
 
 BAD_PATH = "无法解析文件路径参数，已安全拒绝。"
+MCP_PREFIX = "mcp__"
+
+
+def rule_name(tool_name: str) -> str | None:
+    """The rule name a tool is matched under, or None when rules never apply to it."""
+    if tool_name in RULE_NAMES:
+        return RULE_NAMES[tool_name]
+    if tool_name.startswith(MCP_PREFIX):
+        return MCP_RULE
+    return None
 
 
 def categorize(tool_name: str, read_only: bool) -> Category:
@@ -114,6 +131,8 @@ class PermissionEngine:
             except (OSError, ValueError):
                 return Target("none"), BAD_PATH
             return Target("path", path=real, rel=self.sandbox.relative(real), raw=raw), None
+        if tool_name.startswith(MCP_PREFIX):  # matched by name; no blacklist / sandbox
+            return Target("name", name=tool_name), None
         return Target("none"), None
 
     # ---- layers 1-4 ----
@@ -148,9 +167,9 @@ class PermissionEngine:
                                f"只能访问 {self.root} 内的文件。")
 
         # 3. Rules (one merged set: deny > ask > allow).
-        rule_name = RULE_NAMES.get(tool_name)
-        if rule_name is not None:
-            found = self.rules.evaluate(rule_name, target)
+        name = rule_name(tool_name)
+        if name is not None:
+            found = self.rules.evaluate(name, target)
             if found is not None:
                 effect, rule = found
                 if effect is Effect.DENY:
@@ -172,16 +191,18 @@ class PermissionEngine:
 
     def rules_for(self, tool_name: str, args: Mapping[str, Any]) -> list[str]:
         """Exact allow rules that would let this very call through next time."""
-        rule_name = RULE_NAMES.get(tool_name)
-        if rule_name is None:
+        name = rule_name(tool_name)
+        if name is None:
             return []
         target, error = self._target(tool_name, args)
         if error is not None:
             return []
         if target.kind == "command":
-            return [f"{rule_name}({exact_pattern(s)})" for s in target.segments]
+            return [f"{name}({exact_pattern(s)})" for s in target.segments]
         if target.kind == "path":
-            return [f"{rule_name}({exact_pattern(target.rel)})"]
+            return [f"{name}({exact_pattern(target.rel)})"]
+        if target.kind == "name" and parse_rule(target.name, Effect.ALLOW, "session"):
+            return [target.name]
         return []
 
     def remember(self, tool_name: str, args: Mapping[str, Any], choice: Choice) -> None:
@@ -190,10 +211,10 @@ class PermissionEngine:
         if choice not in (Choice.ALLOW_SESSION, Choice.ALLOW_ALWAYS):
             return
         texts = self.rules_for(tool_name, args)
-        rule_name = RULE_NAMES.get(tool_name)
         for text in texts:
-            pattern = text[len(rule_name or "") + 1:-1]
-            self.rules.add(Rule(rule_name or "", pattern, Effect.ALLOW, "session"))
+            rule = parse_rule(text, Effect.ALLOW, "session")
+            if rule is not None:
+                self.rules.add(rule)
         if choice is Choice.ALLOW_ALWAYS:
             for text in texts:
                 append_allow(self.local_path, text)

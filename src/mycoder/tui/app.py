@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -20,7 +20,7 @@ from mycoder.permission import PermissionEngine
 from mycoder.prompt import EXECUTE_DIRECTIVE, build_system_prompt, gather_environment
 from mycoder.providers.base import SystemPrompt
 from mycoder.providers.registry import create_provider
-from mycoder.tools import ToolContext, default_registry
+from mycoder.tools import Tool, ToolContext, default_registry
 from mycoder.tui.select_provider import ProviderSelectScreen
 from mycoder.tui.widgets import (
     ApprovalPrompt,
@@ -67,6 +67,8 @@ class MyCoderApp(App[None]):
         client_factory: Callable[[], Any] = httpx.AsyncClient,
         cwd: Path | None = None,
         permissions: PermissionEngine | None = None,
+        extra_tools: Sequence[Tool] = (),
+        notices: Sequence[str] = (),
     ) -> None:
         super().__init__()
         self.config = config
@@ -78,6 +80,8 @@ class MyCoderApp(App[None]):
         self.turn: Turn | None = None  # the running turn, if any
         self.permissions = permissions or PermissionEngine.load(self.cwd)
         self.mode = self.permissions.start_mode
+        self._extra_tools = tuple(extra_tools)  # e.g. MCP tools (ch07)
+        self._notices = tuple(notices)
 
     @property
     def busy(self) -> bool:
@@ -112,6 +116,8 @@ class MyCoderApp(App[None]):
         self.status.set_mode(self.mode)
         for warning in self.permissions.warnings:
             self.chat.mount(ModeNotice(f"⚠ {warning}"))
+        for notice in self._notices:
+            self.chat.mount(ModeNotice(notice))
         providers = self.config.providers
         if len(providers) == 1:
             self._activate(providers[0])
@@ -128,8 +134,14 @@ class MyCoderApp(App[None]):
         # it and the whole history after it keep hitting the prompt cache (ch05 F2).
         env = gather_environment(self.cwd, __version__, cfg.model)
         log.info("environment gathered: git=%s", env.git is not None)
+        registry = default_registry()
+        for tool in self._extra_tools:
+            try:
+                registry.register(tool)
+            except ValueError:
+                log.warning("tool %s already registered, skipped", tool.name)
         self.agent = Agent(
-            provider, default_registry(), ToolContext(self.cwd),
+            provider, registry, ToolContext(self.cwd),
             system=SystemPrompt(build_system_prompt(), env.render()),
             permissions=self.permissions,
         )

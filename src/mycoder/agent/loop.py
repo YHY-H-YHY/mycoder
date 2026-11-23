@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import dataclasses
+import json
 import logging
 import time
 from collections.abc import AsyncIterator, Callable
@@ -264,6 +265,9 @@ def _detail(p: PreparedCall) -> str:
     raw = p.args.get("path")
     if isinstance(raw, str) and raw:
         return raw
+    if not p.key_arg and p.args:  # e.g. MCP tools: show the arguments (never logged)
+        text = json.dumps(p.args, ensure_ascii=False, separators=(",", ":"), default=str)
+        return text if len(text) <= DETAIL_MAX else text[:DETAIL_MAX] + "…"
     return p.key_arg
 
 
