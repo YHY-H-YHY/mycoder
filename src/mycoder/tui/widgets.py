@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import time
 from collections.abc import Callable
 from functools import lru_cache
@@ -23,6 +24,7 @@ from textual.widgets import Static, TextArea
 
 from mycoder.agent.events import (
     AgentEvent,
+    ApprovalRequested,
     IterationStarted,
     StopReason,
     TextChunk,
@@ -31,14 +33,17 @@ from mycoder.agent.events import (
     TurnEnded,
     TurnFailed,
 )
-from mycoder.agent.loop import MAX_ITERATIONS, Mode
+from mycoder.agent.loop import MAX_ITERATIONS
+from mycoder.permission import Choice, Mode
 from mycoder.providers.errors import ProviderError
 from mycoder.tools.base import ToolResult
 from mycoder.tools.text import one_line
 from mycoder.tui.banner import banner_text
 
 SPINNER = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
-READY_TEXT = "就绪 · Enter 发送，Ctrl+J 换行，Esc 取消，/plan 计划 /do 执行，/exit 或 Ctrl+C 退出"
+READY_TEXT = ("就绪 · Enter 发送，Ctrl+J 换行，Esc 取消，Shift+Tab 切换模式，"
+              "/plan 计划 /do 执行，/exit 或 Ctrl+C 退出")
+APPROVAL_HINT = "↑↓ 选择 · Enter 确认 · 数字键直选 · Esc 取消本次任务"
 PLACEHOLDER = "Send a message..."
 
 
@@ -268,6 +273,96 @@ class ModeNotice(Static):
         super().__init__(Text(text), **kwargs)
 
 
+class ApprovalPrompt(Static, can_focus=True):
+    """Asks the user whether a tool call may run; answers the event's future."""
+
+    class Resolved(Message):
+        def __init__(self, prompt: ApprovalPrompt) -> None:
+            super().__init__()
+            self.prompt = prompt
+
+    def __init__(self, request: ApprovalRequested, **kwargs) -> None:
+        self.request = request
+        self.cursor = 0
+        self.resolved: Choice | None = None
+        self.cancelled = False
+        super().__init__(self._render_text(), **kwargs)
+
+    @property
+    def pending(self) -> bool:
+        return self.resolved is None and not self.cancelled
+
+    @property
+    def plain(self) -> str:
+        return self._render_text().plain
+
+    def _render_text(self) -> Text:
+        req = self.request
+        text = Text()
+        if self.resolved is not None:
+            ok = self.resolved is not Choice.DENY
+            text.append(f"{'✓' if ok else '✗'} {self.resolved.value}：{req.display_name}",
+                        style="green" if ok else "red")
+            return text
+        if self.cancelled:
+            text.append(f"已取消：{req.display_name}", style="dim")
+            return text
+        text.append(f"⚠ 需要确认：{req.display_name}", style="bold yellow")
+        if req.detail:
+            text.append(f"\n{req.detail}")
+        if req.reason:
+            text.append(f"\n{req.reason}", style="dim")
+        for i, choice in enumerate(req.choices):
+            line = f"{i + 1}. {choice.value}"
+            if i == self.cursor:
+                text.append(f"\n❯ {line}", style="bold cyan")
+            else:
+                text.append(f"\n  {line}")
+        text.append(f"\n{APPROVAL_HINT}", style="dim")
+        return text
+
+    def _refresh(self) -> None:
+        self.update(self._render_text())
+
+    def on_key(self, event: events.Key) -> None:
+        if not self.pending:
+            return
+        n = len(self.request.choices)
+        key = event.key
+        if key == "up":
+            self.cursor = (self.cursor - 1) % n
+            self._refresh()
+        elif key == "down":
+            self.cursor = (self.cursor + 1) % n
+            self._refresh()
+        elif key == "enter":
+            self.choose(self.request.choices[self.cursor])
+        elif key.isdigit() and 1 <= int(key) <= n:
+            self.choose(self.request.choices[int(key) - 1])
+        else:
+            return
+        event.stop()
+        event.prevent_default()
+
+    def choose(self, choice: Choice) -> None:
+        if not self.pending:
+            return
+        future: asyncio.Future = self.request.future
+        if not future.done():
+            future.set_result(choice)
+        self.resolved = choice
+        self.can_focus = False
+        self._refresh()
+        self.post_message(self.Resolved(self))
+
+    def cancel(self) -> None:
+        if not self.pending:
+            return
+        self.cancelled = True
+        self.can_focus = False
+        self._refresh()
+
+
 class AssistantMessage(Vertical):
     """One assistant turn, rendered from agent events via ``apply``.
 
@@ -284,6 +379,7 @@ class AssistantMessage(Vertical):
         self._open: TextSegment | None = None
         self._texts: list[TextSegment] = []
         self._tools: dict[str, ToolCallLine] = {}
+        self._approvals: list[ApprovalPrompt] = []
         self._after_block = False
         self.timer = TurnTimer(clock=clock)
         self.error = Static(Text(""), classes="error")
@@ -308,6 +404,10 @@ class AssistantMessage(Vertical):
     def text_segments(self) -> list[TextSegment]:
         return list(self._texts)
 
+    @property
+    def approvals(self) -> list[ApprovalPrompt]:
+        return list(self._approvals)
+
     def _add(self, widget: Static) -> None:
         self.mount(widget, before=self.timer)
 
@@ -321,6 +421,8 @@ class AssistantMessage(Vertical):
             self.text(event.text)
         elif isinstance(event, IterationStarted):
             self.timer.set_iteration(event.n)
+        elif isinstance(event, ApprovalRequested):
+            self.approval(event)
         elif isinstance(event, ToolStarted):
             self.tool_started(event.call_id, event.display_name, event.key_arg)
         elif isinstance(event, ToolFinished):
@@ -353,6 +455,17 @@ class AssistantMessage(Vertical):
         self.timer.mark_text()
         self._on_change()
 
+    def approval(self, request: ApprovalRequested) -> ApprovalPrompt:
+        self._close_text()
+        prompt = ApprovalPrompt(request)
+        self._approvals.append(prompt)
+        self._add(prompt)
+        self._after_block = True
+        self.timer.mark_text()
+        prompt.focus()
+        self._on_change()
+        return prompt
+
     def tool_finished(self, call_id: str, result: ToolResult) -> None:
         line = self._tools.get(call_id)
         if line is not None:
@@ -361,6 +474,8 @@ class AssistantMessage(Vertical):
 
     def ended(self, reason: StopReason, elapsed: float) -> None:
         self._close_text()
+        for prompt in self._approvals:
+            prompt.cancel()
         self._markdown = True
         if reason in STOP_TEXT:
             self._add(StopNotice(reason))
@@ -435,6 +550,14 @@ class PromptInput(TextArea):
         await super()._on_key(event)
 
 
+MODE_STYLES = {
+    Mode.DEFAULT: "bold black on cyan",
+    Mode.ACCEPT_EDITS: "bold black on green",
+    Mode.PLAN: "bold black on yellow",
+    Mode.BYPASS: "bold white on red",
+}
+
+
 class StatusBar(Horizontal):
     def __init__(self, **kwargs) -> None:
         super().__init__(**kwargs)
@@ -442,17 +565,16 @@ class StatusBar(Horizontal):
         self.output_tokens = 0
 
     def compose(self):
-        yield Static(Text("选择供应商…"), id="status-provider")
         yield Static(Text(""), id="status-mode")
         yield Static(Text(""), id="status-usage")
         yield Static(Text(""), id="status-model")
 
-    def set_provider(self, name: str, model: str) -> None:
-        self.query_one("#status-provider", Static).update(Text(name))
+    def set_model(self, model: str) -> None:
         self.query_one("#status-model", Static).update(Text(model))
 
     def set_mode(self, mode: Mode) -> None:
-        badge = Text(" PLAN ", style="bold black on yellow") if mode is Mode.PLAN else Text("")
+        badge = Text(f" {mode.label} ", style=MODE_STYLES[mode])
+        badge.append("  Shift+Tab 切换", style="dim")
         self.query_one("#status-mode", Static).update(badge)
 
     def add_usage(self, input_tokens: int, output_tokens: int) -> None:

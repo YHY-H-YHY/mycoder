@@ -333,9 +333,9 @@ def test_parser_distinguishes_ctrl_j_from_enter():
 async def test_status_bar():
     bar = StatusBar()
     async with Harness(bar).run_test() as pilot:
-        bar.set_provider("deepseek", "deepseek-chat")
+        bar.set_model("deepseek-chat")
         await pilot.pause()
-        assert plain(bar.query_one("#status-provider")) == "deepseek"
+        assert not bar.query("#status-provider")
         assert plain(bar.query_one("#status-model")) == "deepseek-chat"
 
 
@@ -395,7 +395,7 @@ def test_format_tokens():
 
 
 async def test_status_bar_usage_and_mode():
-    from mycoder.agent.loop import Mode
+    from mycoder.permission import Mode
 
     bar = StatusBar()
     async with Harness(bar).run_test() as pilot:
@@ -408,5 +408,5 @@ async def test_status_bar_usage_and_mode():
         assert plain(bar.query_one("#status-usage")).strip() == "↑1.5k ↓4"
         bar.set_mode(Mode.PLAN)
         assert "PLAN" in plain(bar.query_one("#status-mode"))
-        bar.set_mode(Mode.NORMAL)
+        bar.set_mode(Mode.DEFAULT)
         assert "PLAN" not in plain(bar.query_one("#status-mode"))

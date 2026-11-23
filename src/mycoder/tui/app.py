@@ -23,6 +23,7 @@ from mycoder.providers.registry import create_provider
 from mycoder.tools import ToolContext, default_registry
 from mycoder.tui.select_provider import ProviderSelectScreen
 from mycoder.tui.widgets import (
+    ApprovalPrompt,
     AssistantMessage,
     Banner,
     ModeNotice,
@@ -39,6 +40,14 @@ PLAN_COMMAND = "/plan"
 DO_COMMAND = "/do"
 PLAN_NOTICE = "已进入计划模式：只开放只读工具，输入 /do 开始执行"
 DO_NOTICE = "已切回 default 模式"
+BYPASS_WARNING = "：除黑名单和项目目录限制外，不再询问"
+
+
+def mode_notice(mode: Mode) -> str:
+    if mode is Mode.PLAN:
+        return PLAN_NOTICE
+    text = f"已切换到 {mode.value} 模式"
+    return text + BYPASS_WARNING if mode is Mode.BYPASS else text
 
 
 class MyCoderApp(App[None]):
@@ -47,6 +56,7 @@ class MyCoderApp(App[None]):
     BINDINGS = [
         Binding("ctrl+c", "interrupt", "取消/退出", priority=True, show=False),
         Binding("escape", "cancel_turn", "取消", priority=True, show=False),
+        Binding("shift+tab", "cycle_mode", "切换模式", priority=True, show=False),
     ]
     ENABLE_COMMAND_PALETTE = False
 
@@ -99,6 +109,9 @@ class MyCoderApp(App[None]):
     # ---- provider activation ----
 
     def on_mount(self) -> None:
+        self.status.set_mode(self.mode)
+        for warning in self.permissions.warnings:
+            self.chat.mount(ModeNotice(f"⚠ {warning}"))
         providers = self.config.providers
         if len(providers) == 1:
             self._activate(providers[0])
@@ -120,7 +133,7 @@ class MyCoderApp(App[None]):
             system=SystemPrompt(build_system_prompt(), env.render()),
             permissions=self.permissions,
         )
-        self.status.set_provider(cfg.name, cfg.model)
+        self.status.set_model(cfg.model)
         self.prompt.focus()
         log.info("provider active: %s (%s, %s)", cfg.name, cfg.protocol, cfg.model)
 
@@ -141,7 +154,20 @@ class MyCoderApp(App[None]):
         # When idle, Esc falls through (e.g. to the provider select screen).
         if action == "cancel_turn":
             return self.turn is not None
+        if action == "cycle_mode":
+            return self.agent is not None and not self.busy
         return True
+
+    def action_cycle_mode(self) -> None:
+        """Shift+Tab: default -> acceptEdits -> plan -> bypassPermissions -> default."""
+        if self.agent is None or self.busy:
+            return
+        mode = self.mode.next()
+        self._set_mode(mode, mode_notice(mode))
+
+    def on_approval_prompt_resolved(self, message: ApprovalPrompt.Resolved) -> None:
+        message.stop()
+        self.prompt.focus()
 
     def action_cancel_turn(self) -> None:
         """Esc: cancel the running turn; nothing when idle."""
@@ -209,6 +235,8 @@ class MyCoderApp(App[None]):
         finally:
             if self.turn is turn:
                 self.turn = None
+            if self.focused is None or isinstance(self.focused, ApprovalPrompt):
+                self.prompt.focus()
 
     def _at_bottom(self) -> bool:
         chat = self.chat

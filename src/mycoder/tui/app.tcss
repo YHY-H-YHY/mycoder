@@ -40,6 +40,17 @@ AssistantMessage > ToolCallLine {
     margin-top: 1;
 }
 
+AssistantMessage > ApprovalPrompt {
+    height: auto;
+    margin-top: 1;
+    padding: 0 1;
+    border-left: thick yellow;
+}
+
+AssistantMessage > ApprovalPrompt:focus {
+    background: $boost;
+}
+
 AssistantMessage > StopNotice {
     height: auto;
     margin-top: 1;
@@ -95,17 +106,13 @@ StatusBar {
     color: cyan;
 }
 
-#status-provider {
-    width: 1fr;
-}
 
 #status-model {
     width: auto;
 }
 
 #status-mode {
-    width: auto;
-    margin-right: 2;
+    width: 1fr;
 }
 
 #status-usage {

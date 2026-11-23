@@ -119,7 +119,7 @@ async def test_single_provider_starts_directly(fake_protocol):
         assert not isinstance(app.screen, ProviderSelectScreen)
         assert app.agent is not None
         bar = app.query_one(StatusBar)
-        assert plain(bar.query_one("#status-provider")) == "solo"
+        assert not bar.query("#status-provider")
         assert plain(bar.query_one("#status-model")) == "solo-model"
         assert app.focused is app.prompt
     assert app._client.closed
@@ -135,7 +135,7 @@ async def test_multiple_providers_pick(fake_protocol):
         await pilot.pause()
         assert not isinstance(app.screen, ProviderSelectScreen)
         assert app.provider_config.name == "b"
-        assert plain(app.query_one("#status-provider")) == "b"
+        assert plain(app.query_one("#status-model")) == "b-model"
 
 
 async def test_layout(fake_protocol):
