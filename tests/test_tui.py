@@ -200,13 +200,18 @@ async def test_ctrl_c_quits_when_idle(fake_protocol):
 
 
 async def test_other_slash_is_message(fake_protocol):
+    # ch08 F8-3: an unknown /name is a command error; slash text that is not /name is sent.
     fake_protocol.script[:] = [TextDelta("ok")]
     app = make_app()
     async with app.run_test(size=SIZE) as pilot:
         await submit(pilot, "/help")
+        await pilot.pause()
+        assert fake_protocol.requests == []
+        assert plain(app.query(ModeNotice).last()).startswith("未知命令 /help")
+        await submit(pilot, "/etc/hosts 是什么")
         await wait_idle(pilot)
         _, messages, _ = fake_protocol.requests[0]
-        assert messages == [ChatMessage("user", "/help")]
+        assert messages == [ChatMessage("user", "/etc/hosts 是什么")]
 
 
 async def test_timer_shows_imagining(fake_protocol):

@@ -25,6 +25,10 @@ from textual.widgets import Static, TextArea
 from mycoder.agent.events import (
     AgentEvent,
     ApprovalRequested,
+    CompactFailed,
+    CompactFinished,
+    CompactSkipped,
+    CompactStarted,
     IterationStarted,
     StopReason,
     TextChunk,
@@ -34,6 +38,8 @@ from mycoder.agent.events import (
     TurnFailed,
 )
 from mycoder.agent.loop import MAX_ITERATIONS
+from mycoder.context.compact import Trigger
+from mycoder.context.limits import MAX_AUTO_FAILURES
 from mycoder.permission import Choice, Mode
 from mycoder.providers.errors import ProviderError
 from mycoder.tools.base import ToolResult
@@ -42,7 +48,7 @@ from mycoder.tui.banner import banner_text
 
 SPINNER = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
 READY_TEXT = ("就绪 · Enter 发送，Ctrl+J 换行，Esc 取消，Shift+Tab 切换模式，"
-              "/plan 计划 /do 执行，/exit 或 Ctrl+C 退出")
+              "/plan 计划 /do 执行 /compact 压缩，/exit 或 Ctrl+C 退出")
 APPROVAL_HINT = "↑↓ 选择 · Enter 确认 · 数字键直选 · Esc 取消本次任务"
 PLACEHOLDER = "Send a message..."
 
@@ -273,6 +279,39 @@ class ModeNotice(Static):
         super().__init__(Text(text), **kwargs)
 
 
+COMPACTING = "正在压缩上下文..."
+COMPACTING_EMERGENCY = "上下文撞墙，自动压缩中..."
+COMPACTED = "已压缩，token 从 {before} 降至 {after}"
+COMPACT_FAILED = "压缩失败：{reason}"
+AUTO_DISABLED = (f"自动压缩已连续失败 {MAX_AUTO_FAILURES} 次，本会话停用自动压缩，"
+                 "可手动 /compact")
+
+
+class ContextNotice(Static):
+    """A context-management note inside a turn (ch08 F10)."""
+
+    def __init__(self, text: str, style: str = "dim", **kwargs) -> None:
+        self.text = text
+        super().__init__(Text(text, style=style), **kwargs)
+
+
+def context_notices(event: AgentEvent) -> list[tuple[str, str]]:
+    """(text, style) lines for a compaction event; empty for other events."""
+    if isinstance(event, CompactStarted):
+        text = COMPACTING_EMERGENCY if event.trigger is Trigger.EMERGENCY else COMPACTING
+        return [(text, "dim")]
+    if isinstance(event, CompactFinished):
+        return [(COMPACTED.format(before=event.before, after=event.after), "green")]
+    if isinstance(event, CompactFailed):
+        lines = [(COMPACT_FAILED.format(reason=event.reason), "yellow")]
+        if event.disabled:
+            lines.append((AUTO_DISABLED, "yellow"))
+        return lines
+    if isinstance(event, CompactSkipped):
+        return [(event.reason, "dim")]
+    return []
+
+
 class ApprovalPrompt(Static, can_focus=True):
     """Asks the user whether a tool call may run; answers the event's future."""
 
@@ -382,6 +421,7 @@ class AssistantMessage(Vertical):
         self._texts: list[TextSegment] = []
         self._tools: dict[str, ToolCallLine] = {}
         self._approvals: list[ApprovalPrompt] = []
+        self._notices: list[ContextNotice] = []
         self._after_block = False
         self.timer = TurnTimer(clock=clock)
         self.error = Static(Text(""), classes="error")
@@ -410,6 +450,10 @@ class AssistantMessage(Vertical):
     def approvals(self) -> list[ApprovalPrompt]:
         return list(self._approvals)
 
+    @property
+    def context_notices(self) -> list[ContextNotice]:
+        return list(self._notices)
+
     def _add(self, widget: Static) -> None:
         self.mount(widget, before=self.timer)
 
@@ -433,7 +477,19 @@ class AssistantMessage(Vertical):
             self._show_error(event.error)
         elif isinstance(event, TurnEnded):
             self.ended(event.reason, event.elapsed)
+        else:
+            for text, style in context_notices(event):
+                self.notice(text, style)
         # UsageReport goes to the status bar, not here.
+
+    def notice(self, text: str, style: str = "dim") -> None:
+        self._close_text()
+        widget = ContextNotice(text, style)
+        self._notices.append(widget)
+        self._add(widget)
+        self._after_block = True
+        self.timer.mark_text()
+        self._on_change()
 
     def started(self) -> None:
         self.timer.begin()

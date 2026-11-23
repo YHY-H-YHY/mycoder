@@ -16,11 +16,13 @@ from textual.widgets import Static
 from mycoder import __version__
 from mycoder.agent import Agent, Mode, Turn, UsageReport
 from mycoder.config import AppConfig, ProviderConfig
+from mycoder.context.session import SessionRuntime
 from mycoder.permission import PermissionEngine
 from mycoder.prompt import EXECUTE_DIRECTIVE, build_system_prompt, gather_environment
 from mycoder.providers.base import SystemPrompt
 from mycoder.providers.registry import create_provider
 from mycoder.tools import Tool, ToolContext, default_registry
+from mycoder.tui.commands import NO_ARGS, UNKNOWN_COMMAND, help_text, parse_command
 from mycoder.tui.select_provider import ProviderSelectScreen
 from mycoder.tui.widgets import (
     ApprovalPrompt,
@@ -35,9 +37,8 @@ from mycoder.tui.widgets import (
 
 log = logging.getLogger("mycoder.tui")
 
-EXIT_COMMAND = "/exit"
-PLAN_COMMAND = "/plan"
 DO_COMMAND = "/do"
+COMPACT_COMMAND = "/compact"
 PLAN_NOTICE = "已进入计划模式：只开放只读工具，输入 /do 开始执行"
 DO_NOTICE = "已切回 default 模式"
 BYPASS_WARNING = "：除黑名单和项目目录限制外，不再询问"
@@ -140,10 +141,12 @@ class MyCoderApp(App[None]):
                 registry.register(tool)
             except ValueError:
                 log.warning("tool %s already registered, skipped", tool.name)
+        runtime = SessionRuntime(self.cwd)  # one per session (ch08 F1 / F9)
+        log.info("session: %s (context window %d)", runtime.session_id, cfg.window)
         self.agent = Agent(
             provider, registry, ToolContext(self.cwd),
             system=SystemPrompt(build_system_prompt(), env.render()),
-            permissions=self.permissions,
+            permissions=self.permissions, runtime=runtime,
         )
         self.status.set_model(cfg.model)
         self.prompt.focus()
@@ -197,29 +200,42 @@ class MyCoderApp(App[None]):
             self.prompt.text = text  # the box cleared itself; give the text back
             self.prompt.move_cursor(self.prompt.document.end)
             return
-        command = text.strip()
-        if command == EXIT_COMMAND:
-            self.exit()
-            return
-        if command == PLAN_COMMAND or command.startswith(PLAN_COMMAND + " "):
-            self._set_mode(Mode.PLAN, PLAN_NOTICE)
-            task = command[len(PLAN_COMMAND):].strip()
-            if task:
-                self._start_turn(task, task)
-            return
-        if command == DO_COMMAND:
-            self._set_mode(Mode.DEFAULT, DO_NOTICE)
-            self._start_turn(EXECUTE_DIRECTIVE, DO_COMMAND)
-            return
-        self._start_turn(text, text)
+        parsed = parse_command(text)
+        if parsed is None:
+            self._start_turn(text, text)
+        elif parsed.command is None:
+            self._notice(UNKNOWN_COMMAND.format(name=parsed.name) + "\n" + help_text())
+        elif parsed.args and not parsed.command.takes_args:
+            self._notice(NO_ARGS.format(name=parsed.name))
+        else:
+            parsed.command.run(self, parsed.args)
+
+    # ---- command handlers (see tui.commands) ----
+
+    def run_plan(self, task: str) -> None:
+        self._set_mode(Mode.PLAN, PLAN_NOTICE)
+        if task:
+            self._start_turn(task, task)
+
+    def run_do(self) -> None:
+        self._set_mode(Mode.DEFAULT, DO_NOTICE)
+        self._start_turn(EXECUTE_DIRECTIVE, DO_COMMAND)
+
+    def run_compact(self) -> None:
+        assert self.agent is not None
+        agent = self.agent
+        self._launch(COMPACT_COMMAND, lambda: agent.start_compact(self.mode))
+
+    def _notice(self, text: str) -> None:
+        follow = self._at_bottom()
+        self.chat.mount(ModeNotice(text))
+        if follow:
+            self.call_after_refresh(self.chat.scroll_end, animate=False)
 
     def _set_mode(self, mode: Mode, notice: str) -> None:
         self.mode = mode
         self.status.set_mode(mode)
-        follow = self._at_bottom()
-        self.chat.mount(ModeNotice(notice))
-        if follow:
-            self.call_after_refresh(self.chat.scroll_end, animate=False)
+        self._notice(notice)
         log.info("mode: %s", mode.value)
 
     # ---- turns ----
@@ -227,13 +243,18 @@ class MyCoderApp(App[None]):
     def _start_turn(self, agent_text: str, shown_text: str) -> None:
         """Show ``shown_text`` as the user message and send ``agent_text`` to the agent."""
         assert self.agent is not None
+        agent = self.agent
+        self._launch(shown_text, lambda: agent.start_turn(agent_text, self.mode))
+
+    def _launch(self, shown_text: str, start: Callable[[], Turn]) -> None:
+        """Show ``shown_text`` as the user message and render the turn ``start`` returns."""
         chat = self.chat
         follow = self._at_bottom()
         view = AssistantMessage(on_change=self._maybe_scroll)
         chat.mount(UserMessage(shown_text))
         mounting = chat.mount(view)
         # Set synchronously so a second Enter in the same tick is rejected.
-        self.turn = self.agent.start_turn(agent_text, self.mode)
+        self.turn = start()
         self.run_worker(self._consume(self.turn, view, mounting), exclusive=True, group="turn")
         if follow:
             self.call_after_refresh(chat.scroll_end, animate=False)
