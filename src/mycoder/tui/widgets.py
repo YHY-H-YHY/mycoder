@@ -339,6 +339,8 @@ class ApprovalPrompt(Static, can_focus=True):
             self.choose(self.request.choices[self.cursor])
         elif key.isdigit() and 1 <= int(key) <= n:
             self.choose(self.request.choices[int(key) - 1])
+        elif key in ("tab", "shift+tab"):
+            pass  # keep focus here until the user answers
         else:
             return
         event.stop()

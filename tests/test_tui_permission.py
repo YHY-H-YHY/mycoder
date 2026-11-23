@@ -5,6 +5,7 @@ import pytest
 from mycoder.agent.executor import USER_DENIED
 from mycoder.config import AppConfig
 from mycoder.permission import Choice, Mode
+from mycoder.prompt import plan_reminder
 from mycoder.providers.base import TextDelta
 from mycoder.tui.app import PLAN_NOTICE, MyCoderApp
 from mycoder.tui.widgets import AssistantMessage, ModeNotice
@@ -90,6 +91,13 @@ async def test_approval_allow_once(fake_protocol, tmp_path):
         assert app.focused is prompt
         assert "需要确认：Write" in prompt.plain and "a.txt" in prompt.plain
         assert not (tmp_path / "a.txt").exists()
+        await pilot.press("shift+tab")  # busy while waiting: no mode change
+        await pilot.pause()
+        assert app.mode is Mode.DEFAULT and not app.query(ModeNotice)
+        assert prompt.pending
+        await pilot.press("tab")  # focus stays on the prompt
+        await pilot.pause()
+        assert app.focused is prompt
         await pilot.press("1")
         await wait_idle(pilot)
         assert prompt.resolved is Choice.ALLOW_ONCE
@@ -147,6 +155,12 @@ async def test_start_mode_from_local_settings(fake_protocol, tmp_path):
         await pilot.pause()
         assert app.mode is Mode.PLAN
         assert plain(app.query_one("#status-mode")).startswith(" PLAN ")
+        fake_protocol.script[:] = [TextDelta("计划")]
+        await submit(pilot, "看看项目")
+        await wait_idle(pilot)
+        provider = fake_protocol.providers[0]
+        assert provider.tool_names[0] == ["read_file", "glob", "grep"]
+        assert provider.reminders[0] == plan_reminder(1)
 
 
 async def test_bad_project_settings_warns(fake_protocol, tmp_path):

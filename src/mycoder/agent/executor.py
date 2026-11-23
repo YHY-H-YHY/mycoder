@@ -76,8 +76,13 @@ async def execute_batched(prepared: Sequence[PreparedCall], registry: ToolRegist
         result = await registry.execute(call, ctx)
         results[index] = result
         emit(ToolFinished(call.call.id, result))
-        log.info("tool %s(%s) %.2fs %s", call.call.name, call.key_arg,
-                 time.monotonic() - started, "error" if result.is_error else "ok")
+        elapsed = time.monotonic() - started
+        if call.error is not None:
+            # Denied or invalid: it never ran, and its command / path stays out of the log.
+            log.info("tool %s rejected", call.call.name)
+        else:
+            log.info("tool %s(%s) %.2fs %s", call.call.name, call.key_arg, elapsed,
+                     "error" if result.is_error else "ok")
 
     for batch in plan_batches(prepared, asks):
         for index in batch:

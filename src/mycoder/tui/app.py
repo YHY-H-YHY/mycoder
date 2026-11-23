@@ -155,7 +155,9 @@ class MyCoderApp(App[None]):
         if action == "cancel_turn":
             return self.turn is not None
         if action == "cycle_mode":
-            return self.agent is not None and not self.busy
+            # Still consumed while busy (a no-op), so Shift+Tab never falls through to
+            # focus switching and pulls focus off a pending approval prompt.
+            return self.agent is not None
         return True
 
     def action_cycle_mode(self) -> None:

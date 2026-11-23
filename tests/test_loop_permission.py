@@ -46,7 +46,10 @@ async def test_sandbox_denial_is_fed_back_and_loop_continues(tmp_path):
     assert finished[0].result.is_error
 
 
-async def test_order_and_pairing_with_mixed_denials(tmp_path):
+async def test_order_and_pairing_with_mixed_denials(tmp_path, caplog):
+    import logging
+
+    caplog.set_level(logging.INFO, logger="mycoder")
     proj = tmp_path / "proj"
     proj.mkdir()
     local_settings(proj, deny=["Write(locked.txt)"])
@@ -63,6 +66,11 @@ async def test_order_and_pairing_with_mixed_denials(tmp_path):
     assert "deny 规则 Write(locked.txt)" in msgs[2].content
     assert not (proj / "locked.txt").exists()
     assert_well_formed(agent.history)
+    # denied calls are logged by tool name only; the allowed read keeps its key arg
+    assert "x.txt" not in caplog.text and "locked.txt" not in caplog.text
+    assert "tool read_file rejected" in caplog.text
+    assert "tool write_file rejected" in caplog.text
+    assert "read_file(a.txt)" in caplog.text
 
 
 async def test_blacklist_in_bypass(tmp_path):
