@@ -22,3 +22,7 @@ class Conversation:
 
     def commit(self, messages: Sequence[ChatMessage]) -> None:
         self.history.extend(messages)
+
+    def replace(self, messages: Sequence[ChatMessage]) -> None:
+        """Swap in a compacted history in one step (ch08 N2)."""
+        self.history = list(messages)

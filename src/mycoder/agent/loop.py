@@ -13,12 +13,17 @@ import dataclasses
 import json
 import logging
 import time
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Callable, Sequence
 
 from mycoder.agent import collector
+from mycoder.agent.collector import Reply
 from mycoder.agent.events import (
     AgentEvent,
     ApprovalRequested,
+    CompactFailed,
+    CompactFinished,
+    CompactSkipped,
+    CompactStarted,
     IterationStarted,
     StopReason,
     ToolFinished,
@@ -27,11 +32,16 @@ from mycoder.agent.events import (
     UsageReport,
 )
 from mycoder.agent.executor import execute_batched
+from mycoder.context.compact import CompactError, Trigger, assemble, split_history, summarize
+from mycoder.context.offload import OffloadOutcome, offload_results
+from mycoder.context.recovery import build_recovery
+from mycoder.context.session import SessionRuntime
+from mycoder.context.tokens import request_chars
 from mycoder.conversation import Conversation
 from mycoder.permission import Choice, Decision, Mode, PermissionEngine, Verdict
 from mycoder.prompt import plan_reminder
-from mycoder.providers.base import ChatMessage, Provider, SystemPrompt, ToolCall
-from mycoder.providers.errors import InternalError, ProviderError
+from mycoder.providers.base import ChatMessage, Provider, SystemPrompt, ToolCall, ToolSpec
+from mycoder.providers.errors import ContextTooLongError, InternalError, ProviderError
 from mycoder.tools.base import ToolContext, ToolResult
 from mycoder.tools.registry import PreparedCall, ToolRegistry
 
@@ -52,6 +62,8 @@ CANCELLED_RESULT = "已取消：用户在工具完成前取消了本次任务"
 PLAN_BLOCKED = ("计划模式下不可用：{name} 会产生副作用。请只用只读工具调研并给出计划，"
                 "用户输入 /do 后再执行。")
 DETAIL_MAX = 500  # characters of a command shown in the approval prompt
+FILE_TOOLS = frozenset({"read_file", "write_file", "edit_file"})  # tracked for recovery (F6)
+NOTHING_TO_COMPACT = "上下文较短，无需压缩"
 
 
 class Turn:
@@ -104,6 +116,7 @@ class Agent:
     def __init__(self, provider: Provider, registry: ToolRegistry, ctx: ToolContext, *,
                  system: SystemPrompt, permissions: PermissionEngine,
                  conversation: Conversation | None = None,
+                 runtime: SessionRuntime | None = None,
                  clock: Callable[[], float] = time.monotonic) -> None:
         self.provider = provider
         self.registry = registry
@@ -111,7 +124,12 @@ class Agent:
         self.permissions = permissions
         self.system = system  # the same in every mode and request (ch05 F3)
         self.conversation = conversation or Conversation()
+        self.runtime = runtime or SessionRuntime(ctx.cwd)  # lives across turns (ch08 F9)
         self._clock = clock
+
+    @property
+    def window(self) -> int:
+        return self.provider.config.window
 
     @property
     def history(self) -> list[ChatMessage]:
@@ -122,6 +140,26 @@ class Agent:
         queue: asyncio.Queue[AgentEvent] = asyncio.Queue()
         task = asyncio.create_task(self._run(user_text, mode, queue.put_nowait))
         return Turn(task, queue)
+
+    def start_compact(self, mode: Mode = Mode.DEFAULT) -> Turn:
+        """/compact: compact the history now, in a background task (ch08 F8-2)."""
+        queue: asyncio.Queue[AgentEvent] = asyncio.Queue()
+        task = asyncio.create_task(self._run_compact(mode, queue.put_nowait))
+        return Turn(task, queue)
+
+    async def _run_compact(self, mode: Mode, emit: Callable[[AgentEvent], None]) -> None:
+        t0 = self._clock()
+        tools = self.registry.specs(read_only=mode is Mode.PLAN)
+        try:
+            await self._compact(Trigger.MANUAL, emit, tools, [])
+            reason = StopReason.COMPLETED
+        except asyncio.CancelledError:
+            reason = StopReason.CANCELLED  # the history was not touched (N2)
+        except Exception as e:  # a bug must not kill the session
+            log.exception("compaction crashed")
+            emit(TurnFailed(InternalError(f"{type(e).__name__}: {e}")))
+            reason = StopReason.ERROR
+        emit(TurnEnded(reason, self._clock() - t0))
 
     async def _run(self, user_text: str, mode: Mode,
                    emit: Callable[[AgentEvent], None]) -> None:
@@ -145,14 +183,9 @@ class Agent:
                 emit(IterationStarted(n))
                 # Per-request supplementary message; never added to pending or the history.
                 reminder = plan_reminder(n) if mode is Mode.PLAN else ""
-                reply = await collector.collect(
-                    self.provider.stream_chat(
-                        self.system, self.conversation.snapshot() + pending,
-                        thinking=self.provider.config.thinking, tools=tools,
-                        reminder=reminder,
-                    ),
-                    emit,
-                )
+                if self.runtime.should_auto_compact(self._estimate(tools, pending), self.window):
+                    await self._compact(Trigger.AUTO, emit, tools, pending)  # failure: go on
+                reply = await self._request(tools, pending, reminder, emit)
                 if reply.usage is not None:
                     u = reply.usage
                     emit(UsageReport(u.input_tokens, u.output_tokens, u.cache_hit_tokens))
@@ -177,8 +210,13 @@ class Agent:
 
                 await execute_batched(prepared, self.registry, self.ctx, emit, results,
                                       asks=asks, approve=approve)
+                # Layer 1 (ch08 F4): oversized results leave the context before the commit.
+                outcome = await asyncio.to_thread(
+                    offload_results, _tool_messages(prepared, results),
+                    self.runtime.tool_results_dir)
                 running = None
-                self.conversation.commit(pending + _tool_messages(prepared, results))
+                self._after_tools(prepared, results, outcome)
+                self.conversation.commit(pending + outcome.messages)
                 pending = []
                 committed = True
 
@@ -196,7 +234,10 @@ class Agent:
                 for p, result in zip(prepared, results, strict=True):
                     if result is None:
                         emit(ToolFinished(p.call.id, ToolResult.error(CANCELLED_RESULT)))
-                self.conversation.commit(pending + _tool_messages(prepared, results))
+                outcome = offload_results(_tool_messages(prepared, results),
+                                          self.runtime.tool_results_dir)  # sync: no awaits here
+                self._after_tools(prepared, results, outcome)
+                self.conversation.commit(pending + outcome.messages)
                 committed = True
             # Otherwise the cancel hit a half-streamed reply: drop it.
             end(StopReason.CANCELLED)
@@ -207,6 +248,93 @@ class Agent:
             log.exception("agent loop crashed")
             emit(TurnFailed(InternalError(f"{type(e).__name__}: {e}")))
             end(StopReason.ERROR)
+
+    # ---- context management (ch08) ----
+
+    def _estimate(self, tools: Sequence[ToolSpec], pending: Sequence[ChatMessage]) -> int:
+        chars = request_chars(self.system, tools, [*self.conversation.history, *pending])
+        return self.runtime.estimator.estimate(chars)
+
+    async def _request(self, tools: Sequence[ToolSpec], pending: list[ChatMessage],
+                       reminder: str, emit: Callable[[AgentEvent], None]) -> Reply:
+        """One model request. "Context too long" gets one emergency compaction and one
+        retry (F7); a second overflow, or a failed compaction, raises the error."""
+        retried = False
+        while True:
+            messages = self.conversation.snapshot() + pending
+            try:
+                reply = await collector.collect(
+                    self.provider.stream_chat(
+                        self.system, messages, thinking=self.provider.config.thinking,
+                        tools=tools, reminder=reminder,
+                    ),
+                    emit,
+                )
+            except ContextTooLongError:
+                if retried or not await self._compact(Trigger.EMERGENCY, emit, tools, pending):
+                    raise
+                retried = True
+                continue
+            if reply.usage is not None:
+                sent = request_chars(self.system, tools, messages) + len(reminder)
+                self.runtime.estimator.anchor(reply.usage.input_tokens, sent)
+            return reply
+
+    async def _compact(self, trigger: Trigger, emit: Callable[[AgentEvent], None],
+                       tools: Sequence[ToolSpec], pending: Sequence[ChatMessage]) -> bool:
+        """Summarize the old history and keep the recent tail (F5). The history is replaced
+        in one step at the very end, so a failure or a cancel leaves it untouched (N2)."""
+        rt = self.runtime
+        split = split_history(self.conversation.history)
+        if split is None:
+            if trigger is Trigger.MANUAL:
+                emit(CompactSkipped(NOTHING_TO_COMPACT))
+            elif trigger is Trigger.EMERGENCY:
+                emit(CompactStarted(trigger))
+                emit(CompactFailed(trigger, NOTHING_TO_COMPACT))
+            log.info("compact %s skipped: nothing to compact", trigger.value)
+            return False
+        old, tail = split
+        before = self._estimate(tools, pending)
+        emit(CompactStarted(trigger))
+        t0 = self._clock()
+        try:
+            summary, usages = await summarize(self.provider, old)
+        except CompactError as e:
+            tripped = rt.record_auto_failure() if trigger is Trigger.AUTO else False
+            emit(CompactFailed(trigger, str(e), tripped))
+            log.warning("compact %s failed after %.1fs (auto failures: %d%s)", trigger.value,
+                        self._clock() - t0, rt.auto_failures,
+                        ", auto compaction disabled" if tripped else "")
+            return False
+        for u in usages:  # counted in the status bar, never used as the anchor
+            emit(UsageReport(u.input_tokens, u.output_tokens, u.cache_hit_tokens))
+        recovery = await asyncio.to_thread(build_recovery, rt.recent_files(),
+                                           [t.name for t in tools], self.ctx.cwd)
+        self.conversation.replace(assemble(summary, recovery, tail))
+        rt.estimator.reset()
+        rt.record_success(manual=trigger is Trigger.MANUAL)
+        after = self._estimate(tools, pending)
+        emit(CompactFinished(trigger, before, after))
+        log.info("compact %s ok: %d -> %d tokens, %d -> %d messages, %.1fs", trigger.value,
+                 before, after, len(old) + len(tail), len(self.conversation.history),
+                 self._clock() - t0)
+        return True
+
+    def _after_tools(self, prepared: list[PreparedCall], results: list[ToolResult | None],
+                     outcome: OffloadOutcome) -> None:
+        if outcome.offloaded:
+            log.info("offloaded %d tool result(s), %d bytes", outcome.offloaded, outcome.bytes)
+        for p, result in zip(prepared, results, strict=True):
+            if p.call.name not in FILE_TOOLS or p.error is not None or p.tool is None \
+                    or result is None or result.is_error:
+                continue
+            raw = p.args.get("path")
+            if isinstance(raw, str) and raw:
+                path = self.ctx.resolve(raw)
+                with contextlib.suppress(OSError):
+                    path = path.resolve()
+                self.runtime.touch_file(path)
 
     def _prepare(self, call: ToolCall, mode: Mode) -> PreparedCall:
         prepared = self.registry.prepare(call)

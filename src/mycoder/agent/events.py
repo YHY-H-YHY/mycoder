@@ -6,6 +6,7 @@ import asyncio
 from dataclasses import dataclass
 from enum import Enum
 
+from mycoder.context.compact import Trigger
 from mycoder.permission import Choice
 from mycoder.providers.errors import ProviderError
 from mycoder.tools.base import ToolResult
@@ -63,6 +64,30 @@ class UsageReport:
 
 
 @dataclass(frozen=True)
+class CompactStarted:
+    trigger: Trigger  # ch08: a summary compaction began
+
+
+@dataclass(frozen=True)
+class CompactFinished:
+    trigger: Trigger
+    before: int  # estimated context tokens before / after
+    after: int
+
+
+@dataclass(frozen=True)
+class CompactFailed:
+    trigger: Trigger
+    reason: str  # shown to the user; never contains a secret
+    disabled: bool = False  # this failure tripped the automatic-compaction breaker
+
+
+@dataclass(frozen=True)
+class CompactSkipped:
+    reason: str  # /compact with nothing to compact
+
+
+@dataclass(frozen=True)
 class TurnFailed:
     error: ProviderError  # always followed by TurnEnded(ERROR)
 
@@ -76,4 +101,5 @@ class TurnEnded:
 AgentEvent = (
     IterationStarted | TextChunk | ToolStarted | ToolFinished | ApprovalRequested
     | UsageReport | TurnFailed | TurnEnded
+    | CompactStarted | CompactFinished | CompactFailed | CompactSkipped
 )

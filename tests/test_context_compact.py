@@ -131,11 +131,6 @@ def fake(script_fn):
     return FakeProvider(provider_cfg(key=KEY), script_fn=script_fn)
 
 
-def groups_in_request(provider, i):
-    text = provider.requests[i][1][0].content
-    return text.count("[用户]") + text.count("[助手]\n") + text.count("[助手调用工具")
-
-
 async def test_summarize_ok_without_tools():
     p = fake(lambda i: [TextDelta("<analysis>a</analysis><summary>好"), TextDelta("</summary>"),
                         UsageEvent(100, 20)])
