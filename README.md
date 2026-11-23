@@ -1,6 +1,6 @@
 # mycoder
 
-运行在终端里的全屏 AI 编程助手（ch06 版本）。
+运行在终端里的全屏 AI 编程助手（ch07 版本，0.7.0）。
 
 - 基于 [Textual](https://textual.textualize.io/) 的全屏界面：YHY 青色横幅、可滚动对话区、圆角输入框、状态栏
 - 支持 **deepseek** 和 **openai** 两种协议，流式输出（自己解析 SSE）
@@ -11,6 +11,7 @@
 - Agent Loop：模型自动多步调用工具直到任务完成；随时按 Esc 取消；`/plan` 先出计划、`/do` 再执行
 - 状态栏显示会话累计 token 用量
 - 权限系统：危险命令黑名单、项目目录沙箱、allow / ask / deny 规则、四档模式（Shift+Tab 切换）、执行前确认
+- MCP 客户端：按配置连接外部 MCP server（stdio / HTTP），它们的工具和内置工具一样使用，并走同一套权限
 
 ## 安装
 
@@ -177,6 +178,65 @@ mycoder
 
 ↑↓ 选择、Enter 确认，或直接按数字键；按 Esc / Ctrl+C 取消整个任务。由 `ask` 规则触发的询问只提供“允许本次”和“拒绝本次”。
 
+## MCP 客户端
+
+mycoder 可以连接 [MCP](https://modelcontextprotocol.io/) server，把它们提供的工具加进工具集。协议由官方 Python SDK `mcp` 处理：先按 `2026-07-28` 探测，server 不支持时在同一连接上自动回退到 `initialize` 握手。
+
+### 配置
+
+两层，按 server 名合并，同名时项目级整体覆盖用户级：
+
+| 层 | 位置 |
+| --- | --- |
+| 用户级 | `~/.mycoder/config.yaml` 里的 `mcp_servers` 段（与 providers 同一个文件） |
+| 项目级 | `<项目根>/.mycoder.yaml`（可以提交到仓库） |
+
+```yaml
+mcp_servers:
+  github:
+    type: stdio                 # 必填：stdio 或 http
+    command: npx                # stdio 必填
+    args: ["-y", "@modelcontextprotocol/server-github"]
+    env:
+      GITHUB_TOKEN: "${GITHUB_TOKEN}"
+  remote:
+    type: http
+    url: "https://mcp.example.com/mcp"   # http 必填
+    headers:
+      Authorization: "Bearer ${EXAMPLE_TOKEN}"
+```
+
+- `env` 和 `headers` 的值可以写 `${VAR}`，启动时从环境变量取值，所以密钥不用写进文件。未定义的变量按空串处理并告警。`command`、`args` 和名字不展开。
+- server 名只能包含字母、数字、`_` 和 `-`。字段缺失或 `type` 非法的 server 会被跳过并告警。
+- 完整示例见 `docs/ch07/mcp-servers.example.yaml`。
+
+### 启动
+
+- 进入界面前，mycoder 并发连接所有 server，终端显示“正在连接 N 个 MCP server…”。
+- 每个 server 最多等 30 秒；连不上的只跳过它自己，不影响启动。
+- 进入界面后，对话区显示每个 server 的连接结果（工具数、协议版本）和告警。
+- 工具集在启动时确定，改配置后重启生效。
+- stdio server 的 stderr 写入 `~/.mycoder/logs/mcp/<server>.log`。
+- 退出时关闭所有连接、结束子进程，最多等 5 秒。
+
+### 工具与权限
+
+- **命名**：远端工具在 mycoder 里叫 `mcp__<server>__<tool>`，例如 `mcp__github__create_issue`。
+- **默认询问**：每次调用都询问，待批准块显示本次调用的参数。远端声明只读（`readOnlyHint`）的工具直接放行，并且在 `/plan` 中可用。
+- **规则**：可以写进 allow / ask / deny（不带括号）：
+  ```yaml
+  permissions:
+    allow: [mcp__github__*]          # github server 的全部工具
+    deny:  [mcp__github__delete_*]
+  ```
+- **记住批准**：“本会话允许 / 永久允许”记住的是该工具的精确名。
+- **黑名单和沙箱**：只作用于内置工具，不作用于 MCP 工具。
+- **超时与错误**：每次调用最多 30 秒；超时或出错时，错误原因回灌给模型，任务继续。
+- **只回灌文本**：远端返回的图片等非文本内容会被丢弃。
+- **日志**：MCP 调用的日志只记工具名、耗时和成败，不记参数和返回内容。
+
+暂不支持：resources / prompts / sampling、断线重连、OAuth（请在 headers 里放静态 token）。
+
 ## 系统提示与缓存
 
 每次请求按以下顺序发送，前面越稳定越好：
@@ -216,4 +276,4 @@ uv pip install -e ".[dev]"
 .venv\Scripts\python.exe -m ruff check src tests
 ```
 
-文档按章节放在 `docs/chNN/`（spec / plan / task / checklist），当前为 `docs/ch06/`。
+文档按章节放在 `docs/chNN/`（spec / plan / task / checklist），当前为 `docs/ch07/`。
