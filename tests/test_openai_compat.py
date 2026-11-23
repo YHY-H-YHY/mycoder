@@ -18,6 +18,7 @@ from mycoder.providers.deepseek import DeepSeekProvider
 from mycoder.providers.errors import (
     AuthError,
     BadRequestError,
+    ContextTooLongError,
     NetworkError,
     NotFoundError,
     RateLimitError,
@@ -256,7 +257,8 @@ async def test_inline_error():
         (404, '{"error":{"message":"The model does not exist"}}', NotFoundError),
         (429, '{"error":{"message":"slow down"}}', RateLimitError),
         (500, '{"error":{"message":"oops"}}', ServerError),
-        (400, '{"error":{"message":"context length exceeded"}}', BadRequestError),
+        (400, '{"error":{"message":"context length exceeded"}}', ContextTooLongError),
+        (400, '{"error":{"message":"bad temperature"}}', BadRequestError),
     ],
 )
 async def test_http_errors(status, body, cls):

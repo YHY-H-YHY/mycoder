@@ -130,6 +130,38 @@ def test_entry_not_mapping(tmp_path):
     expect_error(tmp_path, "providers:\n  - just-a-string\n", "第 1 个")
 
 
+# ---- ch08 F2: context_window ----
+
+def test_context_window_defaults(tmp_path):
+    app = load_config(write(tmp_path, VALID), PROTOCOLS)
+    assert [p.context_window for p in app.providers] == [None, None]
+    assert [p.window for p in app.providers] == [128000, 128000]
+
+
+def test_context_window_configured(tmp_path):
+    text = VALID.replace("thinking: true", "thinking: true\n    context_window: 64000")
+    app = load_config(write(tmp_path, text), PROTOCOLS)
+    assert app.providers[0].window == 64000
+    assert app.providers[1].window == 128000
+    assert "context_window=64000" in repr(app.providers[0])
+
+
+def test_context_window_null_means_default(tmp_path):
+    text = VALID.replace("thinking: true", "thinking: true\n    context_window: null")
+    assert load_config(write(tmp_path, text), PROTOCOLS).providers[0].window == 128000
+
+
+@pytest.mark.parametrize("value", ["0", "-1", "39999", '"abc"', "true", "1.5", '"64000"'])
+def test_context_window_invalid(tmp_path, value):
+    text = VALID.replace("thinking: true", f"thinking: true\n    context_window: {value}")
+    expect_error(tmp_path, text, "deepseek.*context_window")
+
+
+def test_context_window_minimum_accepted(tmp_path):
+    text = VALID.replace("thinking: true", "thinking: true\n    context_window: 40000")
+    assert load_config(write(tmp_path, text), PROTOCOLS).providers[0].window == 40000
+
+
 # ---- R4: missing-config message and example ----
 
 def test_missing_config_message(home, tmp_path):

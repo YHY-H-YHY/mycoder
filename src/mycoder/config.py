@@ -9,6 +9,11 @@ from pathlib import Path
 import yaml
 
 from mycoder import paths
+from mycoder.context.limits import (
+    DEFAULT_CONTEXT_WINDOWS,
+    FALLBACK_CONTEXT_WINDOW,
+    MIN_CONTEXT_WINDOW,
+)
 
 REQUIRED_FIELDS = ("name", "protocol", "model", "api_key")
 
@@ -44,15 +49,24 @@ class ProviderConfig:
     api_key: str = field(repr=False)
     base_url: str | None = None
     thinking: bool = False
+    context_window: int | None = None  # tokens; None = the protocol default (ch08 F2)
 
     def masked_key(self) -> str:
         return mask_key(self.api_key)
+
+    @property
+    def window(self) -> int:
+        """The effective context window in tokens."""
+        if self.context_window is not None:
+            return self.context_window
+        return DEFAULT_CONTEXT_WINDOWS.get(self.protocol, FALLBACK_CONTEXT_WINDOW)
 
     def __repr__(self) -> str:
         return (
             f"ProviderConfig(name={self.name!r}, protocol={self.protocol!r}, "
             f"model={self.model!r}, api_key={self.masked_key()!r}, "
-            f"base_url={self.base_url!r}, thinking={self.thinking!r})"
+            f"base_url={self.base_url!r}, thinking={self.thinking!r}, "
+            f"context_window={self.context_window!r})"
         )
 
 
@@ -114,6 +128,12 @@ def load_config(path: Path, known_protocols: Collection[str]) -> AppConfig:
             thinking = False
         if not isinstance(thinking, bool):
             raise ConfigError(f"供应商 {label}：thinking 必须是 true 或 false")
+        window = entry.get("context_window")
+        if window is not None and (not isinstance(window, int) or isinstance(window, bool)
+                                   or window < MIN_CONTEXT_WINDOW):
+            raise ConfigError(
+                f"供应商 {label}：context_window 必须是不小于 {MIN_CONTEXT_WINDOW} 的整数"
+                "（单位 token，不需要时请删除该字段）")
         if name in seen:
             raise ConfigError(f"供应商名称重复：{name}")
         seen.add(name)
@@ -124,5 +144,6 @@ def load_config(path: Path, known_protocols: Collection[str]) -> AppConfig:
             api_key=entry["api_key"],
             base_url=base_url.strip().rstrip("/") if base_url else None,
             thinking=thinking,
+            context_window=window,
         ))
     return AppConfig(providers=providers)
