@@ -6,7 +6,7 @@ import argparse
 import asyncio
 import logging
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -47,23 +47,34 @@ def run(argv: list[str] | None = None) -> int:
     log.info("mycoder %s starting; config=%s providers=%d",
              __version__, path, len(config.providers))
 
-    from mycoder.instructions import load_instructions
+    from mycoder.command import CommandError, build_registry
+    from mycoder.instructions import instruction_sources, load_instructions
     from mycoder.mcp import load_mcp_config
     from mycoder.memory import MemoryManager
 
+    try:  # ch10 F2: a clashing command name stops the start, before the TUI
+        commands = build_registry()
+    except CommandError as e:
+        log.error("command registration failed: %s", e)
+        print(f"命令注册失败：{e}", file=sys.stderr)
+        return 1
     # ch09 F36: project instructions and the memory index, loaded once.
-    instructions = load_instructions(cwd, paths.mycoder_home())
+    home = paths.mycoder_home()
+    instructions = load_instructions(cwd, home)
+    instruction_files = [p for p, _ in instruction_sources(cwd, home) if p.is_file()]
     memory = MemoryManager(paths.project_memory_dir(cwd), paths.user_memory_dir())
     mcp_config = load_mcp_config(cwd)
     if mcp_config.servers:
         print(f"正在连接 {len(mcp_config.servers)} 个 MCP server…", file=sys.stderr, flush=True)
     return asyncio.run(run_app(config, mcp_config, root=cwd, instructions=instructions,
-                               memory=memory))
+                               memory=memory, commands=commands,
+                               instruction_files=instruction_files))
 
 
 async def run_app(config: Any, mcp_config: Any, *, app_factory: Callable[..., Any] | None = None,
                   manager: Any = None, root: Path | None = None, instructions: str = "",
-                  memory: Any = None) -> int:
+                  memory: Any = None, commands: Any = None,
+                  instruction_files: Sequence[Path] = ()) -> int:
     """Connect the MCP servers, run the TUI and close the connections, all in one event
     loop: the SDK's streams belong to the loop that created them (ch07 F9 / F11).
     With ``root`` the session archive is on and expired sessions are cleaned up in the
@@ -88,7 +99,8 @@ async def run_app(config: Any, mcp_config: Any, *, app_factory: Callable[..., An
             log.info("mcp tools registered: %d", len(startup.tools))
         app = app_factory(config, extra_tools=startup.tools, notices=startup.notices(),
                           instructions=instructions, memory=memory,
-                          persist_sessions=root is not None)
+                          persist_sessions=root is not None, commands=commands,
+                          instruction_files=instruction_files)
         await app.run_async()
         if getattr(app, "has_background", False):
             print(SAVING_MEMORY, file=sys.stderr, flush=True)

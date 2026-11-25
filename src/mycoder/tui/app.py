@@ -16,13 +16,14 @@ from textual.widgets import Static
 
 from mycoder import __version__
 from mycoder.agent import Agent, Mode, Turn, UsageReport
+from mycoder.command import PLAN_NOTICE, Registry, build_registry, dispatch
 from mycoder.config import AppConfig, ProviderConfig
 from mycoder.context.compact import Trigger
 from mycoder.context.session import SessionRuntime, sessions_root
 from mycoder.conversation import Conversation
-from mycoder.memory import MemoryManager
+from mycoder.memory import Level, MemoryManager
 from mycoder.permission import PermissionEngine
-from mycoder.prompt import EXECUTE_DIRECTIVE, build_system_prompt, gather_environment
+from mycoder.prompt import build_system_prompt, gather_environment
 from mycoder.providers.base import ChatMessage, SystemPrompt
 from mycoder.providers.registry import create_provider
 from mycoder.session import (
@@ -34,7 +35,7 @@ from mycoder.session import (
     load_session,
 )
 from mycoder.tools import Tool, ToolContext, default_registry
-from mycoder.tui.commands import NO_ARGS, UNKNOWN_COMMAND, help_text, parse_command
+from mycoder.tui.complete import CompletionMenu
 from mycoder.tui.resume import ResumeScreen, render_history
 from mycoder.tui.select_provider import ProviderSelectScreen
 from mycoder.tui.widgets import (
@@ -50,10 +51,7 @@ from mycoder.tui.widgets import (
 
 log = logging.getLogger("mycoder.tui")
 
-DO_COMMAND = "/do"
 COMPACT_COMMAND = "/compact"
-PLAN_NOTICE = "已进入计划模式：只开放只读工具，输入 /do 开始执行"
-DO_NOTICE = "已切回 default 模式"
 BYPASS_WARNING = "：除黑名单和项目目录限制外，不再询问"
 NO_SESSIONS = "没有可恢复的历史会话"
 RESUMED = "已恢复会话 {id}，共 {n} 条消息"
@@ -89,6 +87,8 @@ class MyCoderApp(App[None]):
         instructions: str = "",
         memory: MemoryManager | None = None,
         persist_sessions: bool = False,
+        commands: Registry | None = None,
+        instruction_files: Sequence[Path] = (),
     ) -> None:
         super().__init__()
         self.config = config
@@ -106,6 +106,8 @@ class MyCoderApp(App[None]):
         self.memory = memory  # automatic notes (ch09 F29)
         self._persist = persist_sessions  # write conversation.jsonl (ch09 F10)
         self.writer: SessionWriter | None = None
+        self.commands = commands if commands is not None else build_registry()  # ch10
+        self.instruction_files = tuple(instruction_files)  # shown by /memory
 
     @property
     def busy(self) -> bool:
@@ -120,6 +122,7 @@ class MyCoderApp(App[None]):
         with Horizontal(id="prompt-row"):
             yield Static("❯", id="caret")
             yield PromptInput(id="prompt")
+        yield CompletionMenu(self.commands, id="completion")
         yield StatusBar()
 
     @property
@@ -134,9 +137,14 @@ class MyCoderApp(App[None]):
     def status(self) -> StatusBar:
         return self.query_one(StatusBar)
 
+    @property
+    def completion(self) -> CompletionMenu:
+        return self.query_one("#completion", CompletionMenu)
+
     # ---- provider activation ----
 
     def on_mount(self) -> None:
+        self.prompt.completion = self.completion
         self.status.set_mode(self.mode)
         for warning in self.permissions.warnings:
             self.chat.mount(ModeNotice(f"⚠ {warning}"))
@@ -218,7 +226,8 @@ class MyCoderApp(App[None]):
     def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
         # When idle, Esc falls through (e.g. to the provider select screen).
         if action == "cancel_turn":
-            return self.turn is not None
+            # An open completion menu takes Esc first (ch10 F24).
+            return self.turn is not None and not self.completion.active
         if action == "cycle_mode":
             # Still consumed while busy (a no-op), so Shift+Tab never falls through to
             # focus switching and pulls focus off a pending approval prompt.
@@ -246,35 +255,96 @@ class MyCoderApp(App[None]):
     def on_prompt_input_submitted(self, message: PromptInput.Submitted) -> None:
         message.stop()
         text = message.text
-        if self.busy or self.agent is None:
-            parsed = parse_command(text) if self.busy else None
-            if parsed is not None and parsed.command is not None and not parsed.args \
-                    and parsed.command.busy_message:
-                self._notice(parsed.command.busy_message)  # e.g. /resume (ch09 F16)
-                return
-            self.prompt.text = text  # the box cleared itself; give the text back
-            self.prompt.move_cursor(self.prompt.document.end)
+        if self.agent is None:
+            self._give_back(text)
             return
-        parsed = parse_command(text)
-        if parsed is None:
-            self._start_turn(text, text)
-        elif parsed.command is None:
-            self._notice(UNKNOWN_COMMAND.format(name=parsed.name) + "\n" + help_text())
-        elif parsed.args and not parsed.command.takes_args:
-            self._notice(NO_ARGS.format(name=parsed.name))
-        else:
-            parsed.command.run(self, parsed.args)
+        if dispatch(self.commands, self, text):  # slash commands never reach the model
+            return
+        if self.busy:
+            self._give_back(text)
+            return
+        self._start_turn(text, text)
 
-    # ---- command handlers (see tui.commands) ----
+    def _give_back(self, text: str) -> None:
+        self.prompt.text = text  # the box cleared itself; give the text back
+        self.prompt.move_cursor(self.prompt.document.end)
 
-    def run_plan(self, task: str) -> None:
-        self._set_mode(Mode.PLAN, PLAN_NOTICE)
-        if task:
-            self._start_turn(task, task)
+    def on_text_area_changed(self, event: PromptInput.Changed) -> None:
+        if event.text_area is self.prompt:
+            self.completion.sync(self.prompt.text)
 
-    def run_do(self) -> None:
-        self._set_mode(Mode.DEFAULT, DO_NOTICE)
-        self._start_turn(EXECUTE_DIRECTIVE, DO_COMMAND)
+    # ---- the command UI (mycoder.command.UI, ch10 F28) ----
+
+    def notice(self, text: str) -> None:
+        self._notice(text)
+
+    def is_busy(self) -> bool:
+        return self.busy
+
+    def current_mode(self) -> Mode:
+        return self.mode
+
+    def set_permission_mode(self, mode: Mode, notice: str | None = None) -> None:
+        self._set_mode(mode, notice if notice is not None else mode_notice(mode))
+
+    def send_prompt(self, shown: str, text: str) -> None:
+        self._start_turn(text, shown)
+
+    def usage(self) -> tuple[int, int]:
+        return self.status.input_tokens, self.status.output_tokens
+
+    def model_name(self) -> str:
+        return self.provider_config.model if self.provider_config is not None else ""
+
+    def work_dir(self) -> Path:
+        return self.cwd
+
+    def tool_count(self) -> int:
+        return len(self.agent.registry.names()) if self.agent is not None else 0
+
+    def memory_files(self) -> list[tuple[str, list[str]]]:
+        groups: list[tuple[str, list[str]]] = [
+            ("项目指令", [str(p) for p in self.instruction_files if p.is_file()])]
+        if self.memory is not None:
+            files = self.memory.note_files()
+            for level, title in ((Level.PROJECT, "项目笔记"), (Level.USER, "用户笔记")):
+                directory = self.memory.stores[level].directory
+                groups.append((f"{title}（{directory}）", files[level]))
+        return groups
+
+    def memory_count(self) -> int:
+        return self.memory.entry_count() if self.memory is not None else 0
+
+    def session_id(self) -> str:
+        return self.agent.runtime.session_id if self.agent is not None else ""
+
+    def session_path(self) -> Path:
+        assert self.agent is not None
+        return self.agent.runtime.session_dir / ARCHIVE_NAME
+
+    def exit_app(self) -> None:
+        if self.turn is not None:
+            self.turn.cancel()
+        self.exit()
+
+    def compact(self) -> None:
+        self.run_compact()
+
+    def open_resume(self) -> None:
+        self.run_resume()
+
+    def new_session(self) -> str:
+        """/clear (ch10 F19): a fresh session; the old archive stays for /resume."""
+        agent, cfg = self.agent, self.provider_config
+        assert agent is not None and cfg is not None
+        runtime = SessionRuntime(self.cwd)
+        agent.switch_session(self._new_conversation(runtime, cfg.model), runtime)
+        self._redraw([])
+        self.status.reset_usage()
+        log.info("session cleared, new session: %s", runtime.session_id)
+        return runtime.session_id
+
+    # ---- command handlers ----
 
     def run_compact(self) -> None:
         assert self.agent is not None

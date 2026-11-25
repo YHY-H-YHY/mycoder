@@ -243,3 +243,18 @@ def test_hand_edited_unquoted_created_is_kept(tmp_path):
     assert meta["created"].startswith("2026-01-01T00:00:00")
     assert Path(tmp_path / "MEMORY.md").read_text(encoding="utf-8").startswith(
         "- [user_preference] [X](user_preference_x.md) — new")
+
+
+def test_note_files_and_entry_count(tmp_path):
+    from datetime import datetime as _dt
+
+    mgr = MemoryManager(tmp_path / "p", tmp_path / "u")
+    assert mgr.note_files() == {Level.PROJECT: [], Level.USER: []}
+    assert mgr.entry_count() == 0
+    mgr.stores[Level.USER].apply([create()], _dt.now().astimezone())
+    mgr.stores[Level.PROJECT].apply([create("api", Level.PROJECT, NoteType.PROJECT_KNOWLEDGE)],
+                                    _dt.now().astimezone())
+    files = mgr.note_files()
+    assert files[Level.USER] == ["MEMORY.md", "user_preference_terse.md"]
+    assert files[Level.PROJECT] == ["MEMORY.md", "project_knowledge_api.md"]
+    assert mgr.entry_count() == 2

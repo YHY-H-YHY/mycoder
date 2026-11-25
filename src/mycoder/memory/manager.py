@@ -65,6 +65,21 @@ class MemoryManager:
             return ""
         return truncate_index(INTRO + "\n\n" + "\n\n".join(sections))
 
+    def note_files(self) -> dict[Level, list[str]]:
+        """/memory (ch10 F12): the Markdown files of each level, MEMORY.md included."""
+        files: dict[Level, list[str]] = {}
+        for level, store in self.stores.items():
+            try:
+                files[level] = sorted(p.name for p in store.directory.glob("*.md") if p.is_file())
+            except OSError:
+                files[level] = []
+        return files
+
+    def entry_count(self) -> int:
+        """/status (ch10 F11): notes listed in both indexes."""
+        return sum(1 for index in self._indexes().values() for line in index.splitlines()
+                   if line.startswith("- ["))
+
     def _indexes(self) -> dict[Level, str]:
         return {level: store.load_index() for level, store in self.stores.items()}
 

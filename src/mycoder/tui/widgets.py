@@ -7,6 +7,7 @@ import time
 from collections.abc import Callable
 from functools import lru_cache
 from pathlib import Path
+from typing import Any
 
 from rich.console import Console, ConsoleOptions, RenderableType, RenderResult
 from rich.markdown import CodeBlock, Markdown
@@ -48,7 +49,7 @@ from mycoder.tui.banner import banner_text
 
 SPINNER = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
 READY_TEXT = ("就绪 · Enter 发送，Ctrl+J 换行，Esc 取消，Shift+Tab 切换模式，"
-              "/plan 计划 /do 执行 /compact 压缩 /resume 恢复，/exit 或 Ctrl+C 退出")
+              "输入 /help 查看命令，Ctrl+C 退出")
 APPROVAL_HINT = "↑↓ 选择 · Enter 确认 · 数字键直选 · Esc 取消本次任务"
 PLACEHOLDER = "Send a message..."
 
@@ -587,6 +588,7 @@ class PromptInput(TextArea):
             self.text = text
 
     def __init__(self, **kwargs) -> None:
+        self.completion: Any = None  # CompletionMenu (ch10), set by the app
         super().__init__(
             placeholder=PLACEHOLDER,
             show_line_numbers=False,
@@ -617,7 +619,33 @@ class PromptInput(TextArea):
         self._rewrap_and_refresh_virtual_size()
         self.move_cursor(self.document.end)
 
+    def _menu_key(self, event: events.Key) -> bool:
+        """Keys for the active completion menu (ch10 F24, F26); True when consumed."""
+        menu = self.completion
+        if menu is None or not menu.active:
+            return False
+        key = event.key
+        selected = menu.selected
+        if key in ("up", "down"):
+            menu.move(-1 if key == "up" else 1)
+        elif key == "tab":
+            if selected is not None:
+                self.text = f"/{selected.name} "
+                self.move_cursor(self.document.end)
+        elif key == "escape":
+            menu.dismiss(self.text)
+        elif key == "enter" and selected is not None:
+            self.post_message(self.Submitted(f"/{selected.name}"))
+            self.clear()
+        else:
+            return False
+        event.stop()
+        event.prevent_default()
+        return True
+
     async def _on_key(self, event: events.Key) -> None:
+        if self._menu_key(event):
+            return
         if event.key == "enter":
             event.stop()
             event.prevent_default()
@@ -660,6 +688,11 @@ class StatusBar(Horizontal):
         badge = Text(f" {mode.label} ", style=MODE_STYLES[mode])
         badge.append("  Shift+Tab 切换", style="dim")
         self.query_one("#status-mode", Static).update(badge)
+
+    def reset_usage(self) -> None:
+        """/clear (ch10 F19): a new session starts from zero."""
+        self.input_tokens = self.output_tokens = 0
+        self.query_one("#status-usage", Static).update(Text(""))
 
     def add_usage(self, input_tokens: int, output_tokens: int) -> None:
         self.input_tokens += input_tokens

@@ -12,6 +12,7 @@ from textual.widget import Widget
 from textual.widgets import Input, OptionList, Static
 from textual.widgets.option_list import Option
 
+from mycoder.command import REVIEW_DIRECTIVE
 from mycoder.context.compact import is_compaction_head
 from mycoder.prompt import EXECUTE_DIRECTIVE
 from mycoder.providers.base import ChatMessage
@@ -100,6 +101,10 @@ class ResumeScreen(Screen[SessionInfo | None]):
         self.dismiss(None)
 
 
+# Prompt commands are redrawn as the command, as they were shown when typed (ch10 F8).
+SHOWN_AS = {EXECUTE_DIRECTIVE: "/do", REVIEW_DIRECTIVE: "/review"}
+
+
 def render_history(messages: Sequence[ChatMessage], registry: ToolRegistry,
                    limit: int = HISTORY_LIMIT) -> list[Widget]:
     """Chat widgets for a resumed history: user messages, assistant replies (text and tool
@@ -125,8 +130,7 @@ def render_history(messages: Sequence[ChatMessage], registry: ToolRegistry,
             if is_compaction_head(m):
                 widgets.append(ModeNotice(COMPACTED_NOTICE))
             else:
-                widgets.append(UserMessage("/do" if m.content == EXECUTE_DIRECTIVE
-                                           else m.content))
+                widgets.append(UserMessage(SHOWN_AS.get(m.content, m.content)))
         elif m.role == "assistant":
             if is_compaction_head(m):
                 continue

@@ -102,6 +102,27 @@ def test_startup_loads_instructions_memory_and_cleans(env):
     assert "回复简洁" in app.memory.render_index()
     assert app._persist is True
     assert [p.name for p in sessions.iterdir()] == ["1717000000-abc12345"]
+    assert len(app.commands) == 12  # ch10: the registry built at startup
+    assert app.instruction_files == (cwd / "MYCODER.md",)
+
+
+def test_command_conflict_stops_startup(env, monkeypatch, capsys):
+    import mycoder.cli
+    from mycoder.command import builtins
+
+    home, _, _ = env
+    write_user(home, GOOD.format(name="user"))
+    original = builtins.register_builtins
+
+    def twice(registry):
+        original(registry)
+        original(registry)  # every name clashes; the first is /help
+
+    monkeypatch.setattr(builtins, "register_builtins", twice)
+    assert cli.run([]) == 1
+    err = capsys.readouterr().err
+    assert "命令注册失败" in err and "/help" in err
+    assert mycoder.cli._last_apps == []  # the TUI never started
 
 
 class _NoMcp:

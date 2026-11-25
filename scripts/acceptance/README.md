@@ -22,6 +22,7 @@ set PYTHONIOENCODING=utf-8
 | `ch07/` | `ui_smoke.py`：MCP 场景 1–11；`http_server.py`：场景 9 用的本地 HTTP MCP server；`everything_probe.py`：可选的 server-everything 连接探测（需要 Node）；`send_ctrl_c.py`、`echo_pids.ps1`：场景 12 真实终端里的退出和残留进程检查 |
 | `ch08/` | `ui_smoke.py`：上下文管理场景 e1（小窗口自动压缩）、e2（大工具结果落盘）、e3（`/compact` 与未知命令）、e4（非法 `context_window` 启动报错），最后扫描日志 |
 | `ch09/` | `e2e.py`：项目记忆与会话持久化场景 E1–E9（冷启动存档、MYCODER.md 分层与 @include、工具记录、自动笔记、`/resume` 恢复、记忆注入、坏行与崩溃尾行、过期清理），用户级目录隔离 |
+| `ch10/` | `e2e.py`：斜杠命令场景 E1–E8（纯本地命令、补全菜单、`/plan` `/do`、`/review`、回复中的命令、`/clear` 后 `/resume`、未知命令与多余参数、命令名冲突阻止真实 cli 启动） |
 
 断网跑全量测试：
 

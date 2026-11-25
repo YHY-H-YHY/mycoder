@@ -56,6 +56,18 @@ AssistantMessage > StopNotice {
     margin-top: 1;
 }
 
+CompletionMenu {
+    display: none;
+    height: auto;
+    border: round cyan;
+    border-subtitle-color: $text-muted;
+    padding: 0 1;
+}
+
+CompletionMenu.active {
+    display: block;
+}
+
 HistoryAssistant {
     height: auto;
     margin-bottom: 1;

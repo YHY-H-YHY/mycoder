@@ -204,10 +204,10 @@ async def test_other_slash_is_message(fake_protocol):
     fake_protocol.script[:] = [TextDelta("ok")]
     app = make_app()
     async with app.run_test(size=SIZE) as pilot:
-        await submit(pilot, "/help")
+        await submit(pilot, "/nope")
         await pilot.pause()
         assert fake_protocol.requests == []
-        assert plain(app.query(ModeNotice).last()).startswith("未知命令 /help")
+        assert plain(app.query(ModeNotice).last()).startswith("未知命令 /nope")
         await submit(pilot, "/etc/hosts 是什么")
         await wait_idle(pilot)
         _, messages, _ = fake_protocol.requests[0]
@@ -491,8 +491,9 @@ async def test_plan_rejected_while_busy(fake_protocol):
         assert app.busy
         await submit(pilot, "/plan")
         assert app.mode is Mode.BYPASS
-        assert app.prompt.text == "/plan"
-        assert not app.query(ModeNotice)
+        # ch10 F9: a UI command while busy is refused with a notice, not handed back.
+        assert app.prompt.text == ""
+        assert [plain(n) for n in app.query(ModeNotice)] == ["请等待当前任务完成"]
 
 
 # ---- ch04 T19: usage, progress, tool line order ----
