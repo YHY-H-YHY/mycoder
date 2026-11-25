@@ -2,18 +2,32 @@
 
 from __future__ import annotations
 
+import re
 import secrets
-import time
+from datetime import datetime
 from pathlib import Path
 
 from mycoder.context.limits import COMPACT_RESERVE_TOKENS, MAX_AUTO_FAILURES, RECENT_FILES_MAX
 from mycoder.context.tokens import TokenEstimator
 
+SESSION_ID_RE = re.compile(r"^\d{8}-\d{6}-[0-9a-f]{4}$")
 
-def new_session_id(now: float | None = None) -> str:
-    """``<unix seconds>-<8 hex>``: sortable by start time, unique within one second."""
-    stamp = int(time.time() if now is None else now)
-    return f"{stamp}-{secrets.token_hex(4)}"
+
+def new_session_id(now: datetime | None = None) -> str:
+    """``YYYYMMDD-HHMMSS-xxxx`` (local start time + 4 hex, ch09 F9): readable, sortable by
+    start time, unique within one second."""
+    stamp = (now or datetime.now()).strftime("%Y%m%d-%H%M%S")
+    return f"{stamp}-{secrets.token_hex(2)}"
+
+
+def parse_session_time(session_id: str) -> datetime | None:
+    """The start time encoded in a new-format id; None for older formats or bad dates."""
+    if not SESSION_ID_RE.match(session_id):
+        return None
+    try:
+        return datetime.strptime(session_id[:15], "%Y%m%d-%H%M%S")
+    except ValueError:
+        return None
 
 
 def sessions_root(root: Path) -> Path:
@@ -30,6 +44,7 @@ class SessionRuntime:
         self.estimator = TokenEstimator()
         self.auto_failures = 0
         self.auto_disabled = False
+        self.turns_completed = 0  # turns that ended normally (ch09 F30)
         self._recent: dict[Path, int] = {}
         self._tick = 0
 

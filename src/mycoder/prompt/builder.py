@@ -13,6 +13,10 @@ def assemble(modules: Iterable[Module]) -> str:
     return "\n\n".join(m.content.strip() for m in ordered if m.content.strip())
 
 
-def build_system_prompt(extra: Iterable[Module] = ()) -> str:
-    """The stable system prompt: fixed modules, then the (currently empty) optional slots."""
-    return assemble([*FIXED_MODULES, *optional_modules(), *extra])
+def build_system_prompt(extra: Iterable[Module] = (), *, instructions: str = "",
+                        memory: str = "") -> str:
+    """The stable system prompt: fixed modules, then the optional slots — project
+    instructions (80) and the long-term memory index (100), ch09 F8/F29. Empty slots are
+    skipped, so with neither the result equals the ch08 prompt byte for byte."""
+    return assemble([*FIXED_MODULES, *optional_modules(custom=instructions, memory=memory),
+                     *extra])

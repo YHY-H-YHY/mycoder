@@ -48,7 +48,7 @@ from mycoder.tui.banner import banner_text
 
 SPINNER = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
 READY_TEXT = ("就绪 · Enter 发送，Ctrl+J 换行，Esc 取消，Shift+Tab 切换模式，"
-              "/plan 计划 /do 执行 /compact 压缩，/exit 或 Ctrl+C 退出")
+              "/plan 计划 /do 执行 /compact 压缩 /resume 恢复，/exit 或 Ctrl+C 退出")
 APPROVAL_HINT = "↑↓ 选择 · Enter 确认 · 数字键直选 · Esc 取消本次任务"
 PLACEHOLDER = "Send a message..."
 
@@ -550,6 +550,32 @@ class AssistantMessage(Vertical):
         self.error.update(message)
         self.error.add_class("visible")
         self._on_change()
+
+
+class HistoryAssistant(Vertical):
+    """A finished assistant reply redrawn from a resumed session (ch09 F22): its text
+    segments (Markdown) and tool lines with a one-line result, no timer."""
+
+    def __init__(self, parts: list[tuple], **kwargs) -> None:
+        """``parts``: ("text", markdown) or ("tool", display_name, key_arg, ToolResult)."""
+        super().__init__(**kwargs)
+        self.parts = parts
+
+    def compose(self):
+        after_block = False
+        for i, part in enumerate(self.parts):
+            if part[0] == "text":
+                segment = TextSegment(classes="segment after-block" if after_block
+                                      else "segment")
+                segment.buffer = part[1]
+                segment.closed = True
+                segment.update(CachedRender(ChatMarkdown(part[1])))
+                yield segment
+            else:
+                line = ToolCallLine(f"history-{i}", part[1], part[2])
+                line.finish(part[3])
+                yield line
+                after_block = True
 
 
 class PromptInput(TextArea):

@@ -52,3 +52,15 @@ def project_mcp_config_path(root: Path) -> Path:
 
 def mcp_logs_dir() -> Path:
     return logs_dir() / "mcp"
+
+
+# Project instructions and automatic notes (ch09).
+INSTRUCTIONS_FILE = "MYCODER.md"
+
+
+def project_memory_dir(root: Path) -> Path:
+    return root / ".mycoder" / "memory"
+
+
+def user_memory_dir() -> Path:
+    return mycoder_home() / "memory"

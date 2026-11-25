@@ -158,8 +158,9 @@ async def test_allow_always_writes_mcp_rule(fake_protocol, tmp_path):
 class FakeApp:
     instances: list[FakeApp] = []
 
-    def __init__(self, config, *, extra_tools=(), notices=()):
+    def __init__(self, config, *, extra_tools=(), notices=(), **ch09):
         self.config, self.extra_tools, self.notices = config, list(extra_tools), list(notices)
+        self.ch09 = ch09  # instructions / memory / persist_sessions
         self.fail = False
         FakeApp.instances.append(self)
 

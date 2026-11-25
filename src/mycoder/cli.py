@@ -16,6 +16,9 @@ from mycoder.logging_setup import setup_logging
 
 log = logging.getLogger("mycoder.cli")
 
+MEMORY_EXIT_WAIT = 15.0  # seconds a running memory update may take after the TUI closes
+SAVING_MEMORY = "正在保存记忆…"
+
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="mycoder", description="终端 AI 编程助手")
@@ -44,22 +47,37 @@ def run(argv: list[str] | None = None) -> int:
     log.info("mycoder %s starting; config=%s providers=%d",
              __version__, path, len(config.providers))
 
+    from mycoder.instructions import load_instructions
     from mycoder.mcp import load_mcp_config
+    from mycoder.memory import MemoryManager
 
+    # ch09 F36: project instructions and the memory index, loaded once.
+    instructions = load_instructions(cwd, paths.mycoder_home())
+    memory = MemoryManager(paths.project_memory_dir(cwd), paths.user_memory_dir())
     mcp_config = load_mcp_config(cwd)
     if mcp_config.servers:
         print(f"正在连接 {len(mcp_config.servers)} 个 MCP server…", file=sys.stderr, flush=True)
-    return asyncio.run(run_app(config, mcp_config))
+    return asyncio.run(run_app(config, mcp_config, root=cwd, instructions=instructions,
+                               memory=memory))
 
 
 async def run_app(config: Any, mcp_config: Any, *, app_factory: Callable[..., Any] | None = None,
-                  manager: Any = None) -> int:
+                  manager: Any = None, root: Path | None = None, instructions: str = "",
+                  memory: Any = None) -> int:
     """Connect the MCP servers, run the TUI and close the connections, all in one event
-    loop: the SDK's streams belong to the loop that created them (ch07 F9 / F11)."""
+    loop: the SDK's streams belong to the loop that created them (ch07 F9 / F11).
+    With ``root`` the session archive is on and expired sessions are cleaned up in the
+    background (ch09 F23)."""
     from mycoder.mcp import McpManager
 
     if app_factory is None:
         from mycoder.tui.app import MyCoderApp as app_factory
+    cleanup: asyncio.Task[int] | None = None
+    if root is not None:
+        from mycoder.context.session import sessions_root
+        from mycoder.session import clean_expired
+
+        cleanup = asyncio.create_task(asyncio.to_thread(clean_expired, sessions_root(root)))
     manager = manager or McpManager(__version__)
     try:
         startup = await manager.start(mcp_config)
@@ -68,10 +86,20 @@ async def run_app(config: Any, mcp_config: Any, *, app_factory: Callable[..., An
             print(f"⚠ {warning}", file=sys.stderr, flush=True)  # visible before the TUI
         if startup.tools:
             log.info("mcp tools registered: %d", len(startup.tools))
-        app = app_factory(config, extra_tools=startup.tools, notices=startup.notices())
+        app = app_factory(config, extra_tools=startup.tools, notices=startup.notices(),
+                          instructions=instructions, memory=memory,
+                          persist_sessions=root is not None)
         await app.run_async()
+        if getattr(app, "has_background", False):
+            print(SAVING_MEMORY, file=sys.stderr, flush=True)
+            await app.wait_background(MEMORY_EXIT_WAIT)
     finally:
         await manager.close()
+        if cleanup is not None:
+            try:
+                await cleanup
+            except Exception:
+                log.exception("session cleanup failed")
     return 0
 
 

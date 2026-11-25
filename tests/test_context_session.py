@@ -1,14 +1,29 @@
 import re
+from datetime import datetime
 from pathlib import Path
 
-from mycoder.context.session import SessionRuntime, new_session_id
+import pytest
+
+from mycoder.context.session import SessionRuntime, new_session_id, parse_session_time
 
 
 def test_session_id_format_and_unique():
-    a, b = new_session_id(), new_session_id()
-    assert re.fullmatch(r"\d+-[0-9a-f]{8}", a)
-    assert a != b
-    assert new_session_id(1700000000.9).startswith("1700000000-")
+    ids = {new_session_id() for _ in range(20)}
+    assert all(re.fullmatch(r"\d{8}-\d{6}-[0-9a-f]{4}", i) for i in ids)
+    assert len(ids) >= 19  # 4 random hex digits: same-second collisions are very rare
+    assert new_session_id(datetime(2026, 6, 1, 14, 30, 22)).startswith("20260601-143022-")
+
+
+def test_parse_session_time():
+    assert parse_session_time("20260601-143022-a1b2") == datetime(2026, 6, 1, 14, 30, 22)
+    sid = new_session_id()
+    assert parse_session_time(sid) is not None
+
+
+@pytest.mark.parametrize("bad", ["1717000000-abc12345", "20261340-000000-abcd",
+                                 "20260601-143022-A1B2", "20260601-143022-a1b", "x"])
+def test_parse_session_time_rejects(bad):
+    assert parse_session_time(bad) is None
 
 
 def test_session_dir_is_not_created(tmp_path: Path):

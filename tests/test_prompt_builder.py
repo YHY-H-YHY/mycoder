@@ -43,6 +43,14 @@ def test_filled_optional_slot_comes_after_fixed_modules():
     assert "\n\n\n" not in text
 
 
+def test_instructions_and_memory_parameters():
+    text = build_system_prompt(instructions="指令X", memory="记忆Y")
+    assert text.index(first_line(FIXED_MODULES[-1])) < text.index("指令X") < text.index("记忆Y")
+    assert build_system_prompt(instructions="", memory="") == build_system_prompt()
+    assert "记忆Y" not in build_system_prompt(instructions="指令X")
+    assert "指令X" not in build_system_prompt(memory="记忆Y")
+
+
 def test_mounting_a_new_module_needs_no_assembler_change():
     text = build_system_prompt([Module("测试", 55, "插入的模块")])
     tool_use = next(m for m in FIXED_MODULES if m.name == "工具使用")

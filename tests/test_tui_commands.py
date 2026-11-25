@@ -51,7 +51,7 @@ def test_not_a_command(text):
 
 def test_table_and_help():
     names = [c.name for c in BUILTIN_COMMANDS]
-    assert names == sorted(names) == ["compact", "do", "exit", "plan"]
+    assert names == sorted(names) == ["compact", "do", "exit", "plan", "resume"]
     assert parse_command("/compact").command is BUILTIN_COMMANDS[0]
     assert parse_command("/foo").command is None
     text = help_text()
@@ -62,6 +62,12 @@ def test_table_and_help():
 
 def test_ready_text_mentions_compact():
     assert "/compact" in READY_TEXT
+    assert "/resume" in READY_TEXT
+
+
+def test_resume_is_allowed_while_busy_only_as_a_notice():
+    assert [c.name for c in BUILTIN_COMMANDS if c.busy_message] == ["resume"]
+    assert parse_command("/resume").command.busy_message == "请等待当前任务完成"
 
 
 # ---- app ----
@@ -91,6 +97,8 @@ async def test_no_args_command_with_args(fake_protocol):
         assert notices(app)[-1] == "/do 不接受参数"
         await submit(pilot, "/exit now")
         assert notices(app)[-1] == "/exit 不接受参数"
+        await submit(pilot, "/resume abc")
+        assert notices(app)[-1] == "/resume 不接受参数"
         assert app.is_running
         assert fake_protocol.requests == []
 

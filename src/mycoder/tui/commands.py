@@ -1,4 +1,5 @@
-"""The built-in slash commands (ch08 F8): one table, one parser, one help text."""
+"""The built-in slash commands (ch08 F8, /resume ch09 F16): one table, one parser, one
+help text."""
 
 from __future__ import annotations
 
@@ -18,6 +19,7 @@ class Command:
     description: str
     takes_args: bool
     run: Callable[[Any, str], None]  # (app, args)
+    busy_message: str | None = None  # while a turn runs: show this instead of refusing
 
 
 @dataclass(frozen=True)
@@ -43,11 +45,20 @@ def _compact(app: Any, args: str) -> None:
     app.run_compact()
 
 
+def _resume(app: Any, args: str) -> None:
+    app.run_resume()
+
+
+WAIT_FOR_TURN = "请等待当前任务完成"
+
+
 BUILTIN_COMMANDS: tuple[Command, ...] = (
     Command("compact", "压缩上下文：把较早的对话总结成摘要，保留最近的内容", False, _compact),
     Command("do", "退出计划模式，按计划开始执行", False, _do),
     Command("exit", "退出 mycoder（也可以在空闲时按 Ctrl+C）", False, _exit),
     Command("plan", "进入计划模式，只开放只读工具；可写成 /plan <任务>", True, _plan),
+    Command("resume", "恢复历史会话：列出之前的会话，选择后接着聊", False, _resume,
+            busy_message=WAIT_FOR_TURN),
 )
 _BY_NAME = {c.name: c for c in BUILTIN_COMMANDS}
 

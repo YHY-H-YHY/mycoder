@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import time
 from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
@@ -16,13 +17,25 @@ from textual.widgets import Static
 from mycoder import __version__
 from mycoder.agent import Agent, Mode, Turn, UsageReport
 from mycoder.config import AppConfig, ProviderConfig
-from mycoder.context.session import SessionRuntime
+from mycoder.context.compact import Trigger
+from mycoder.context.session import SessionRuntime, sessions_root
+from mycoder.conversation import Conversation
+from mycoder.memory import MemoryManager
 from mycoder.permission import PermissionEngine
 from mycoder.prompt import EXECUTE_DIRECTIVE, build_system_prompt, gather_environment
-from mycoder.providers.base import SystemPrompt
+from mycoder.providers.base import ChatMessage, SystemPrompt
 from mycoder.providers.registry import create_provider
+from mycoder.session import (
+    ARCHIVE_NAME,
+    SessionInfo,
+    SessionWriter,
+    gap_messages,
+    list_sessions,
+    load_session,
+)
 from mycoder.tools import Tool, ToolContext, default_registry
 from mycoder.tui.commands import NO_ARGS, UNKNOWN_COMMAND, help_text, parse_command
+from mycoder.tui.resume import ResumeScreen, render_history
 from mycoder.tui.select_provider import ProviderSelectScreen
 from mycoder.tui.widgets import (
     ApprovalPrompt,
@@ -42,6 +55,9 @@ COMPACT_COMMAND = "/compact"
 PLAN_NOTICE = "已进入计划模式：只开放只读工具，输入 /do 开始执行"
 DO_NOTICE = "已切回 default 模式"
 BYPASS_WARNING = "：除黑名单和项目目录限制外，不再询问"
+NO_SESSIONS = "没有可恢复的历史会话"
+RESUMED = "已恢复会话 {id}，共 {n} 条消息"
+RESUME_FAILED = "恢复失败：{reason}"
 
 
 def mode_notice(mode: Mode) -> str:
@@ -70,6 +86,9 @@ class MyCoderApp(App[None]):
         permissions: PermissionEngine | None = None,
         extra_tools: Sequence[Tool] = (),
         notices: Sequence[str] = (),
+        instructions: str = "",
+        memory: MemoryManager | None = None,
+        persist_sessions: bool = False,
     ) -> None:
         super().__init__()
         self.config = config
@@ -83,6 +102,10 @@ class MyCoderApp(App[None]):
         self.mode = self.permissions.start_mode
         self._extra_tools = tuple(extra_tools)  # e.g. MCP tools (ch07)
         self._notices = tuple(notices)
+        self.instructions = instructions  # MYCODER.md layers (ch09 F8)
+        self.memory = memory  # automatic notes (ch09 F29)
+        self._persist = persist_sessions  # write conversation.jsonl (ch09 F10)
+        self.writer: SessionWriter | None = None
 
     @property
     def busy(self) -> bool:
@@ -143,18 +166,45 @@ class MyCoderApp(App[None]):
                 log.warning("tool %s already registered, skipped", tool.name)
         runtime = SessionRuntime(self.cwd)  # one per session (ch08 F1 / F9)
         log.info("session: %s (context window %d)", runtime.session_id, cfg.window)
+        memory_text = self.memory.render_index() if self.memory is not None else ""
+        stable = build_system_prompt(instructions=self.instructions, memory=memory_text)
         self.agent = Agent(
             provider, registry, ToolContext(self.cwd),
-            system=SystemPrompt(build_system_prompt(), env.render()),
+            system=SystemPrompt(stable, env.render()),
             permissions=self.permissions, runtime=runtime,
+            conversation=self._new_conversation(runtime, cfg.model),
+            memory=self.memory, instructions=self.instructions,
         )
         self.status.set_model(cfg.model)
         self.prompt.focus()
         log.info("provider active: %s (%s, %s)", cfg.name, cfg.protocol, cfg.model)
 
+    def _new_conversation(self, runtime: SessionRuntime, model: str,
+                          history: Sequence[ChatMessage] = ()) -> Conversation:
+        """A conversation archived to the session's conversation.jsonl (when enabled)."""
+        if self.writer is not None:
+            self.writer.close()
+            self.writer = None
+        if not self._persist:
+            return Conversation(history)
+        self.writer = SessionWriter(runtime.session_dir / ARCHIVE_NAME, model)
+        return Conversation(history, on_commit=self.writer.append,
+                            on_replace=self.writer.compacted)
+
     async def on_unmount(self) -> None:
+        if self.writer is not None:
+            self.writer.close()
         if self._client is not None and hasattr(self._client, "aclose"):
             await self._client.aclose()
+
+    @property
+    def has_background(self) -> bool:
+        return self.agent is not None and bool(self.agent.memory_tasks)
+
+    async def wait_background(self, timeout: float) -> None:
+        """On exit: let running memory updates finish (ch09)."""
+        if self.agent is not None:
+            await self.agent.wait_memory(timeout)
 
     # ---- keys ----
 
@@ -197,6 +247,11 @@ class MyCoderApp(App[None]):
         message.stop()
         text = message.text
         if self.busy or self.agent is None:
+            parsed = parse_command(text) if self.busy else None
+            if parsed is not None and parsed.command is not None and not parsed.args \
+                    and parsed.command.busy_message:
+                self._notice(parsed.command.busy_message)  # e.g. /resume (ch09 F16)
+                return
             self.prompt.text = text  # the box cleared itself; give the text back
             self.prompt.move_cursor(self.prompt.document.end)
             return
@@ -226,6 +281,57 @@ class MyCoderApp(App[None]):
         agent = self.agent
         self._launch(COMPACT_COMMAND, lambda: agent.start_compact(self.mode))
 
+    def run_resume(self) -> None:
+        """/resume: list the earlier sessions of this project (ch09 F16/F17)."""
+        assert self.agent is not None
+        sessions = list_sessions(sessions_root(self.cwd), exclude=self.agent.runtime.session_id)
+        if not sessions:
+            self._notice(NO_SESSIONS)
+            return
+        self.push_screen(ResumeScreen(sessions), callback=self._on_resume_chosen)
+
+    def _on_resume_chosen(self, info: SessionInfo | None) -> None:
+        if info is not None:
+            self.resume_session(info)
+        self.prompt.focus()
+
+    def resume_session(self, info: SessionInfo) -> None:
+        """Continue ``info``'s session: load and repair its history, archive to its file,
+        redraw the chat and compact right away when the history is over the threshold
+        (ch09 F20-F22). A failed load leaves the current session as it was."""
+        agent, cfg = self.agent, self.provider_config
+        assert agent is not None and cfg is not None
+        if self.busy:
+            return
+        try:
+            loaded = load_session(info.directory)
+        except OSError as e:
+            log.warning("resume failed: %s (%s)", info.session_id, type(e).__name__)
+            self._notice(RESUME_FAILED.format(reason=f"无法读取会话存档（{type(e).__name__}）"))
+            return
+        runtime = SessionRuntime(self.cwd, info.session_id)
+        conversation = self._new_conversation(runtime, cfg.model, loaded.messages)
+        if loaded.repaired and self.writer is not None:
+            self.writer.compacted(loaded.messages)  # file and memory agree again (F20-2)
+        conversation.append_unsaved(gap_messages(loaded.last_ts, time.time()))
+        agent.switch_session(conversation, runtime)
+        self._redraw(loaded.messages)
+        self._notice(RESUMED.format(id=info.session_id, n=len(loaded.messages)))
+        log.info("session resumed: %s (%d messages)", info.session_id, len(loaded.messages))
+        if agent.needs_compaction(self.mode):
+            mode = self.mode
+            self._launch(None, lambda: agent.start_compact(mode, Trigger.AUTO))
+
+    def _redraw(self, messages: Sequence[ChatMessage]) -> None:
+        """Clear the chat (keeping the banner) and draw the resumed history."""
+        assert self.agent is not None
+        chat = self.chat
+        for child in list(chat.children):
+            if not isinstance(child, (Banner, ReadyLine)):
+                child.remove()
+        chat.mount_all(render_history(messages, self.agent.registry))
+        self.call_after_refresh(chat.scroll_end, animate=False)
+
     def _notice(self, text: str) -> None:
         follow = self._at_bottom()
         self.chat.mount(ModeNotice(text))
@@ -246,12 +352,14 @@ class MyCoderApp(App[None]):
         agent = self.agent
         self._launch(shown_text, lambda: agent.start_turn(agent_text, self.mode))
 
-    def _launch(self, shown_text: str, start: Callable[[], Turn]) -> None:
-        """Show ``shown_text`` as the user message and render the turn ``start`` returns."""
+    def _launch(self, shown_text: str | None, start: Callable[[], Turn]) -> None:
+        """Show ``shown_text`` (if any) as the user message and render the turn ``start``
+        returns."""
         chat = self.chat
         follow = self._at_bottom()
         view = AssistantMessage(on_change=self._maybe_scroll)
-        chat.mount(UserMessage(shown_text))
+        if shown_text is not None:
+            chat.mount(UserMessage(shown_text))
         mounting = chat.mount(view)
         # Set synchronously so a second Enter in the same tick is rejected.
         self.turn = start()

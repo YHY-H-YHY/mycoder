@@ -41,8 +41,9 @@ from mycoder.context.recovery import build_recovery, files_budget
 from mycoder.context.session import SessionRuntime
 from mycoder.context.tokens import request_chars
 from mycoder.conversation import Conversation
+from mycoder.memory import MemoryManager, has_memory_signal
 from mycoder.permission import Choice, Decision, Mode, PermissionEngine, Verdict
-from mycoder.prompt import plan_reminder
+from mycoder.prompt import build_system_prompt, plan_reminder
 from mycoder.providers.base import ChatMessage, Provider, SystemPrompt, ToolCall, ToolSpec
 from mycoder.providers.errors import ContextTooLongError, InternalError, ProviderError
 from mycoder.tools.base import ToolContext, ToolResult
@@ -67,6 +68,8 @@ PLAN_BLOCKED = ("计划模式下不可用：{name} 会产生副作用。请只�
 DETAIL_MAX = 500  # characters of a command shown in the approval prompt
 FILE_TOOLS = frozenset({"read_file", "write_file", "edit_file"})  # tracked for recovery (F6)
 NOTHING_TO_COMPACT = "上下文较短，无需压缩"
+MEMORY_EVERY_TURNS = 5  # ch09 F30: a memory update after every 5th completed turn...
+MEMORY_BUFFER_TURNS = 5  # ...looking at (at most) the turns since the last update
 
 
 class Turn:
@@ -120,6 +123,7 @@ class Agent:
                  system: SystemPrompt, permissions: PermissionEngine,
                  conversation: Conversation | None = None,
                  runtime: SessionRuntime | None = None,
+                 memory: MemoryManager | None = None, instructions: str = "",
                  clock: Callable[[], float] = time.monotonic) -> None:
         self.provider = provider
         self.registry = registry
@@ -128,6 +132,10 @@ class Agent:
         self.system = system  # the same in every mode and request (ch05 F3)
         self.conversation = conversation or Conversation()
         self.runtime = runtime or SessionRuntime(ctx.cwd)  # lives across turns (ch08 F9)
+        self.memory = memory  # ch09: automatic notes, updated in the background
+        self.instructions = instructions  # to rebuild the system prompt after an update
+        self.memory_tasks: set[asyncio.Task[None]] = set()
+        self._memory_buffer: list[list[ChatMessage]] = []
         self._clock = clock
 
     @property
@@ -144,17 +152,37 @@ class Agent:
         task = asyncio.create_task(self._run(user_text, mode, queue.put_nowait))
         return Turn(task, queue)
 
-    def start_compact(self, mode: Mode = Mode.DEFAULT) -> Turn:
-        """/compact: compact the history now, in a background task (ch08 F8-2)."""
+    def start_compact(self, mode: Mode = Mode.DEFAULT,
+                      trigger: Trigger = Trigger.MANUAL) -> Turn:
+        """/compact (ch08 F8-2), or the compaction right after a resume (ch09 F20-4,
+        ``Trigger.AUTO``): compact the history now, in a background task."""
         queue: asyncio.Queue[AgentEvent] = asyncio.Queue()
-        task = asyncio.create_task(self._run_compact(mode, queue.put_nowait))
+        task = asyncio.create_task(self._run_compact(mode, trigger, queue.put_nowait))
         return Turn(task, queue)
 
-    async def _run_compact(self, mode: Mode, emit: Callable[[AgentEvent], None]) -> None:
+    def needs_compaction(self, mode: Mode = Mode.DEFAULT) -> bool:
+        """Whether the current history already reaches the automatic threshold."""
+        tools = self.registry.specs(read_only=mode is Mode.PLAN)
+        return self.runtime.should_auto_compact(self._estimate(tools, []), self.window)
+
+    def switch_session(self, conversation: Conversation, runtime: SessionRuntime) -> None:
+        """/resume (ch09 F21): continue another session's history with fresh runtime
+        state; turns buffered for memory belong to the old session and are dropped."""
+        self.conversation = conversation
+        self.runtime = runtime
+        self._memory_buffer.clear()
+
+    async def wait_memory(self, timeout: float) -> None:
+        """Give running memory updates up to ``timeout`` seconds (on exit)."""
+        if self.memory_tasks:
+            await asyncio.wait(set(self.memory_tasks), timeout=timeout)
+
+    async def _run_compact(self, mode: Mode, trigger: Trigger,
+                           emit: Callable[[AgentEvent], None]) -> None:
         t0 = self._clock()
         tools = self.registry.specs(read_only=mode is Mode.PLAN)
         try:
-            await self._compact(Trigger.MANUAL, emit, tools, [])
+            await self._compact(trigger, emit, tools, [])
             reason = StopReason.COMPLETED
         except asyncio.CancelledError:
             reason = StopReason.CANCELLED  # the history was not touched (N2)
@@ -173,6 +201,11 @@ class Agent:
         iterations = 0
         running: tuple[list[PreparedCall], list[ToolResult | None]] | None = None  # tools in flight
         tools = self.registry.specs(read_only=mode is Mode.PLAN)
+        turn_msgs: list[ChatMessage] = []  # everything this turn committed (for memory)
+
+        def commit(messages: list[ChatMessage]) -> None:
+            self.conversation.commit(messages)
+            turn_msgs.extend(messages)
 
         def end(reason: StopReason) -> None:
             if committed and reason is not StopReason.COMPLETED:
@@ -197,7 +230,8 @@ class Agent:
                 assistant = ChatMessage("assistant", reply.text, tool_calls=reply.calls,
                                         reasoning=reply.reasoning)
                 if not reply.calls:
-                    self.conversation.commit(pending + [assistant])
+                    commit(pending + [assistant])
+                    self._after_turn(user_text, turn_msgs)
                     end(StopReason.COMPLETED)
                     return
 
@@ -219,7 +253,7 @@ class Agent:
                     self.runtime.tool_results_dir)
                 running = None
                 self._after_tools(prepared, results, outcome)
-                self.conversation.commit(pending + outcome.messages)
+                commit(pending + outcome.messages)
                 pending = []
                 committed = True
 
@@ -251,6 +285,40 @@ class Agent:
             log.exception("agent loop crashed")
             emit(TurnFailed(InternalError(f"{type(e).__name__}: {e}")))
             end(StopReason.ERROR)
+
+    # ---- automatic notes (ch09 F30-F35) ----
+
+    def _after_turn(self, user_text: str, turn_msgs: list[ChatMessage]) -> None:
+        """A turn ended normally: count it and, every 5th turn or when the user asked to
+        remember something, update the notes in the background."""
+        self.runtime.turns_completed += 1
+        if self.memory is None:
+            return
+        self._memory_buffer.append(list(turn_msgs))
+        del self._memory_buffer[:-MEMORY_BUFFER_TURNS]
+        if self.runtime.turns_completed % MEMORY_EVERY_TURNS and not has_memory_signal(
+                user_text):
+            return
+        messages = [m for turn in self._memory_buffer for m in turn]
+        self._memory_buffer.clear()
+        task = asyncio.create_task(self._remember(messages))
+        self.memory_tasks.add(task)
+        task.add_done_callback(self.memory_tasks.discard)
+        log.info("memory update started after turn %d", self.runtime.turns_completed)
+
+    async def _remember(self, messages: list[ChatMessage]) -> None:
+        memory = self.memory
+        if memory is None:
+            return
+        try:
+            if await memory.update(self.provider, messages):
+                # New index: later requests carry it. Unchanged indexes leave the system
+                # prompt (and so the cached prefix) alone.
+                stable = build_system_prompt(instructions=self.instructions,
+                                             memory=memory.render_index())
+                self.system = dataclasses.replace(self.system, stable=stable)
+        except Exception:  # the update itself never raises; this guards the rebuild
+            log.exception("memory refresh failed")
 
     # ---- context management (ch08) ----
 

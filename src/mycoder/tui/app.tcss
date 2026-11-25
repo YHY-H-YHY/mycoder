@@ -56,6 +56,48 @@ AssistantMessage > StopNotice {
     margin-top: 1;
 }
 
+HistoryAssistant {
+    height: auto;
+    margin-bottom: 1;
+}
+
+HistoryAssistant > TextSegment {
+    height: auto;
+}
+
+HistoryAssistant > TextSegment.after-block {
+    margin-top: 1;
+}
+
+HistoryAssistant > ToolCallLine {
+    height: auto;
+    margin-top: 1;
+}
+
+ResumeScreen {
+    align: center middle;
+}
+
+ResumeScreen > #resume-title {
+    width: auto;
+    color: cyan;
+    margin-bottom: 1;
+}
+
+ResumeScreen > Input {
+    width: 100;
+    max-width: 100%;
+    border: round cyan;
+}
+
+ResumeScreen > OptionList {
+    width: 100;
+    max-width: 100%;
+    height: auto;
+    max-height: 20;
+    border: round cyan;
+}
+
 ModeNotice {
     color: $text-muted;
     margin-top: 1;
