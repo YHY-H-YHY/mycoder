@@ -52,7 +52,15 @@ class SessionWriter:
             self.path.parent.mkdir(parents=True, exist_ok=True)
             self._file = open(self.path, "ab")  # noqa: SIM115 (kept open for the session)
             self._first = self._file.tell() == 0
+            if not self._first and not self._ends_with_newline():
+                self._file.write(b"\n")  # a crash left half a line: never glue onto it
+
         return self._file
+
+    def _ends_with_newline(self) -> bool:
+        with open(self.path, "rb") as f:
+            f.seek(-1, os.SEEK_END)
+            return f.read(1) == b"\n"
 
     def _write(self, lines: list[dict[str, Any]]) -> None:
         if not lines:

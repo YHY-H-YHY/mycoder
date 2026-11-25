@@ -203,3 +203,17 @@ def test_gap_messages():
     msgs = gap_messages(int(now - 7 * 3600), now)
     assert [m.role for m in msgs] == ["user", "assistant"]
     assert "暂停 7 小时" in msgs[0].content and msgs[0].content.startswith("[系统提示]")
+
+
+def test_writer_after_crash_does_not_glue_onto_half_line(tmp_path):
+    from mycoder.session import SessionWriter, load_session
+
+    path = tmp_path / "s" / "conversation.jsonl"
+    path.parent.mkdir()
+    path.write_bytes(b'{"role":"user","content":"a","ts":1}\n'
+                     b'{"role":"assistant","content":"b","ts":1}\n{"role":"user","cont')
+    with SessionWriter(path, "m") as w:
+        w.append([ChatMessage("user", "after crash"), ChatMessage("assistant", "ok")])
+    loaded = load_session(path.parent)
+    assert [m.content for m in loaded.messages] == ["a", "b", "after crash", "ok"]
+    assert loaded.bad_lines == 1
