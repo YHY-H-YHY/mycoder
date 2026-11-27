@@ -11,7 +11,7 @@ from pathlib import Path
 
 import yaml
 
-from mycoder.permission.rules import Rule, parse_rule
+from mycoder.permission.rules import Rule, parse_rule_checked
 from mycoder.permission.types import Effect, Mode, parse_mode
 
 LAYER_NAMES = {"user": "用户级", "project": "项目级", "local": "本地级"}
@@ -75,10 +75,10 @@ def load_settings(path: Path, layer: str) -> LoadedSettings:
             result.warnings.append(f"{name}权限配置的 {effect.value} 不是列表，已忽略")
             continue
         for item in items:
-            rule = parse_rule(item, effect, layer)
+            rule, reason = parse_rule_checked(item, effect, layer)
             if rule is None:
                 result.warnings.append(
-                    f"{name}权限配置中的规则无效，已跳过：{_short(item)}")
+                    f"{name}权限配置中的规则无效，已跳过：{_short(item)}（{reason}；{path}）")
             else:
                 result.rules.append(rule)
     return result

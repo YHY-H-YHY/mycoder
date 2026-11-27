@@ -17,11 +17,13 @@ from textual.widgets import Static
 
 from mycoder import __version__
 from mycoder.agent import Agent, Mode, Turn, UsageReport
+from mycoder.agent.events import IterationStarted, PromptBlocked, PromptChecking, TurnEnded
 from mycoder.command import PLAN_NOTICE, Registry, build_registry, dispatch, sync_skill_commands
 from mycoder.config import AppConfig, ProviderConfig
 from mycoder.context.compact import Trigger
 from mycoder.context.session import SessionRuntime, sessions_root
 from mycoder.conversation import Conversation
+from mycoder.hook import EXIT_WAIT, Event, HookEngine, HookRule
 from mycoder.memory import Level, MemoryManager
 from mycoder.permission import PermissionEngine
 from mycoder.prompt import build_system_prompt, gather_environment
@@ -93,6 +95,7 @@ class MyCoderApp(App[None]):
         commands: Registry | None = None,
         instruction_files: Sequence[Path] = (),
         skills: Catalog | None = None,
+        hooks: HookEngine | None = None,
     ) -> None:
         super().__init__()
         self.config = config
@@ -113,6 +116,7 @@ class MyCoderApp(App[None]):
         self.commands = commands if commands is not None else build_registry()  # ch10
         self.instruction_files = tuple(instruction_files)  # shown by /memory
         self.skill_catalog = skills  # ch11; its commands are already in ``commands``
+        self.hooks = hooks  # ch12: lifecycle hooks (None or empty: nothing changes)
 
     @property
     def busy(self) -> bool:
@@ -190,10 +194,11 @@ class MyCoderApp(App[None]):
             permissions=self.permissions, runtime=runtime,
             conversation=self._new_conversation(runtime, cfg.model),
             memory=self.memory, instructions=self.instructions,
-            catalog=catalog, skills_text=skills_text,
+            catalog=catalog, skills_text=skills_text, hooks=self.hooks,
         )
         if catalog is not None:  # hot updates check whitelists against these (ch11 F16)
             catalog.set_known_tools(self.agent.registry.names())
+        self.agent.session_event(Event.SESSION_START, self.mode)  # ch12 F9
         self.status.set_model(cfg.model)
         self.prompt.focus()
         log.info("provider active: %s (%s, %s)", cfg.name, cfg.protocol, cfg.model)
@@ -219,6 +224,14 @@ class MyCoderApp(App[None]):
     @property
     def has_background(self) -> bool:
         return self.agent is not None and bool(self.agent.memory_tasks)
+
+    async def finish_hooks(self, timeout: float = EXIT_WAIT) -> None:
+        """After the app closed (called by the cli): SessionEnd for the current session,
+        then up to ``timeout`` s for background hooks (ch12 F9 / F26)."""
+        if self.agent is not None:
+            await self.agent.end_session()
+        if self.hooks is not None:
+            await self.hooks.drain(timeout)
 
     async def wait_background(self, timeout: float) -> None:
         """On exit: let running memory updates finish (ch09)."""
@@ -275,10 +288,12 @@ class MyCoderApp(App[None]):
         if self.busy:
             self._give_back(text)
             return
-        self._start_turn(text, text)
+        self._start_turn(text, text, check_prompt=True)  # ch12: UserPromptSubmit
 
     def _give_back(self, text: str) -> None:
-        self.prompt.text = text  # the box cleared itself; give the text back
+        # The box cleared itself; give the text back, ahead of anything typed since.
+        current = self.prompt.text
+        self.prompt.text = f"{text}\n{current}" if current.strip() else text
         self.prompt.move_cursor(self.prompt.document.end)
 
     def on_text_area_changed(self, event: PromptInput.Changed) -> None:
@@ -351,8 +366,10 @@ class MyCoderApp(App[None]):
         """/clear (ch10 F19): a fresh session; the old archive stays for /resume."""
         agent, cfg = self.agent, self.provider_config
         assert agent is not None and cfg is not None
+        agent.session_event(Event.SESSION_END, self.mode)  # the old session (ch12 F9)
         runtime = SessionRuntime(self.cwd)
         agent.switch_session(self._new_conversation(runtime, cfg.model), runtime)
+        agent.session_event(Event.SESSION_START, self.mode)
         self._redraw([])
         self.status.reset_usage()
         log.info("session cleared, new session: %s", runtime.session_id)
@@ -394,6 +411,14 @@ class MyCoderApp(App[None]):
 
     def active_skills(self) -> list[str]:
         return self.agent.runtime.active_skills.names() if self.agent is not None else []
+
+    # ---- hooks (ch12) ----
+
+    def hook_rules(self) -> list[HookRule]:
+        return list(self.hooks.rules) if self.hooks is not None else []
+
+    def hook_sources(self) -> list[Path]:
+        return list(self.hooks.sources) if self.hooks is not None else []
 
     def refresh_skills(self) -> None:
         """Rescan the Skill directories when they changed (F20): the catalog in the system
@@ -445,12 +470,14 @@ class MyCoderApp(App[None]):
             log.warning("resume failed: %s (%s)", info.session_id, type(e).__name__)
             self._notice(RESUME_FAILED.format(reason=f"无法读取会话存档（{type(e).__name__}）"))
             return
+        agent.session_event(Event.SESSION_END, self.mode)  # the old session (ch12 F9)
         runtime = SessionRuntime(self.cwd, info.session_id)
         conversation = self._new_conversation(runtime, cfg.model, loaded.messages)
         if loaded.repaired and self.writer is not None:
             self.writer.compacted(loaded.messages)  # file and memory agree again (F20-2)
         conversation.append_unsaved(gap_messages(loaded.last_ts, time.time()))
         agent.switch_session(conversation, runtime)
+        agent.session_event(Event.SESSION_RESUME, self.mode)
         self._redraw(loaded.messages)
         self._notice(RESUMED.format(id=info.session_id, n=len(loaded.messages)))
         log.info("session resumed: %s (%d messages)", info.session_id, len(loaded.messages))
@@ -482,11 +509,13 @@ class MyCoderApp(App[None]):
 
     # ---- turns ----
 
-    def _start_turn(self, agent_text: str, shown_text: str) -> None:
-        """Show ``shown_text`` as the user message and send ``agent_text`` to the agent."""
+    def _start_turn(self, agent_text: str, shown_text: str, check_prompt: bool = False) -> None:
+        """Show ``shown_text`` as the user message and send ``agent_text`` to the agent.
+        ``check_prompt``: a typed message that UserPromptSubmit hooks may stop (ch12)."""
         assert self.agent is not None
         agent = self.agent
-        self._launch(shown_text, lambda: agent.start_turn(agent_text, self.mode))
+        self._launch(shown_text, lambda: agent.start_turn(agent_text, self.mode,
+                                                          check_prompt=check_prompt))
 
     def _launch(self, shown_text: str | None, start: Callable[[], Turn]) -> None:
         """Show ``shown_text`` (if any) as the user message and render the turn ``start``
@@ -494,20 +523,47 @@ class MyCoderApp(App[None]):
         chat = self.chat
         follow = self._at_bottom()
         view = AssistantMessage(on_change=self._maybe_scroll)
-        if shown_text is not None:
-            chat.mount(UserMessage(shown_text))
+        user = UserMessage(shown_text) if shown_text is not None else None
+        if user is not None:
+            chat.mount(user)
         mounting = chat.mount(view)
         # Set synchronously so a second Enter in the same tick is rejected.
         self.turn = start()
-        self.run_worker(self._consume(self.turn, view, mounting), exclusive=True, group="turn")
+        self.run_worker(self._consume(self.turn, view, mounting, user), exclusive=True,
+                        group="turn")
         if follow:
             self.call_after_refresh(chat.scroll_end, animate=False)
 
-    async def _consume(self, turn: Turn, view: AssistantMessage, mounting: Any) -> None:
+    def _withdraw(self, view: AssistantMessage, user: UserMessage | None,
+                  blocked: str | None) -> None:
+        """ch12 F29: the message was stopped (or the check cancelled) before it was sent:
+        take it off the chat and give it back to the input box."""
+        view.remove()
+        if user is not None:
+            user.remove()
+            self._give_back(user.text)
+        if blocked:
+            self._notice(blocked)
+
+    async def _consume(self, turn: Turn, view: AssistantMessage, mounting: Any,
+                       user: UserMessage | None = None) -> None:
+        checking = False  # UserPromptSubmit hooks are deciding; nothing was sent yet
+        blocked: str | None = None
         try:
             await mounting  # the view mounts tool lines before its timer, so it must exist
             view.started()
             async for event in turn.events():
+                if isinstance(event, PromptChecking):
+                    checking = True
+                    continue
+                if isinstance(event, PromptBlocked):
+                    blocked = event.message
+                    continue
+                if isinstance(event, IterationStarted):
+                    checking = False
+                if isinstance(event, TurnEnded) and (checking or blocked is not None):
+                    self._withdraw(view, user, blocked)
+                    continue
                 view.apply(event)
                 if isinstance(event, UsageReport):
                     self.status.add_usage(event.input_tokens, event.output_tokens)

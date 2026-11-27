@@ -24,6 +24,7 @@ log = logging.getLogger("mycoder.agent")
 USER_DENIED = "用户拒绝了本次调用。请换一种做法，或询问用户原因。"
 
 Approve = Callable[[int, Verdict], Awaitable[Choice]]
+After = Callable[[int, ToolResult], Awaitable[None]]  # ch12: PostToolUse
 
 
 def plan_batches(prepared: Sequence[PreparedCall],
@@ -49,7 +50,8 @@ async def execute_batched(prepared: Sequence[PreparedCall], registry: ToolRegist
                           ctx: ToolContext, emit: Callable[[AgentEvent], None],
                           results: list[ToolResult | None], *,
                           asks: Sequence[Verdict | None] | None = None,
-                          approve: Approve | None = None) -> None:
+                          approve: Approve | None = None,
+                          after: After | None = None) -> None:
     """Run every call, writing call k's result to ``results[k]``.
 
     ToolStarted is emitted for all calls of a batch, in call order, before the batch runs;
@@ -58,6 +60,8 @@ async def execute_batched(prepared: Sequence[PreparedCall], registry: ToolRegist
 
     A call with ``asks[k]`` set waits for ``approve(k, verdict)`` after its ToolStarted;
     a DENY answer becomes an error result and the tool never runs.
+
+    ``after(k, result)`` is awaited right after call k's ToolFinished (ch12 PostToolUse).
     """
 
     async def run_one(index: int) -> None:
@@ -71,6 +75,8 @@ async def execute_batched(prepared: Sequence[PreparedCall], registry: ToolRegist
                 results[index] = result
                 emit(ToolFinished(call.call.id, result))
                 log.info("tool %s denied by user", call.call.name)
+                if after is not None:
+                    await after(index, result)
                 return
         started = time.monotonic()
         result = await registry.execute(call, ctx)
@@ -83,6 +89,8 @@ async def execute_batched(prepared: Sequence[PreparedCall], registry: ToolRegist
         else:
             log.info("tool %s(%s) %.2fs %s", call.call.name, call.key_arg, elapsed,
                      "error" if result.is_error else "ok")
+        if after is not None:
+            await after(index, result)
 
     for batch in plan_batches(prepared, asks):
         for index in batch:

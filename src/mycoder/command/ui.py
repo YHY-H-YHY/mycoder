@@ -6,6 +6,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Protocol
 
+from mycoder.hook import HookRule
 from mycoder.permission import Mode
 from mycoder.skills import Skill
 
@@ -65,3 +66,11 @@ class UI(Protocol):
 
     def active_skills(self) -> list[str]:
         """Names of the Skills active in this session."""
+
+    # ---- hooks (ch12) ----
+
+    def hook_rules(self) -> list[HookRule]:
+        """Loaded hooks, in dispatch order (project file first)."""
+
+    def hook_sources(self) -> list[Path]:
+        """The hooks.yaml files that were read."""

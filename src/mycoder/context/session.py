@@ -9,6 +9,7 @@ from pathlib import Path
 
 from mycoder.context.limits import COMPACT_RESERVE_TOKENS, MAX_AUTO_FAILURES, RECENT_FILES_MAX
 from mycoder.context.tokens import TokenEstimator
+from mycoder.hook.model import HookState
 from mycoder.skills.active import ActiveSkills
 
 SESSION_ID_RE = re.compile(r"^\d{8}-\d{6}-[0-9a-f]{4}$")
@@ -49,6 +50,8 @@ class SessionRuntime:
         # ch11 F10: activated Skills belong to the session; /clear and /resume make a new
         # runtime, so they start empty.
         self.active_skills = ActiveSkills()
+        # ch12 F25 / F19: the only_once record and the hook prompt queue, per session.
+        self.hooks = HookState()
         self._recent: dict[Path, int] = {}
         self._tick = 0
 

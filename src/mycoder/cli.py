@@ -18,6 +18,7 @@ log = logging.getLogger("mycoder.cli")
 
 MEMORY_EXIT_WAIT = 15.0  # seconds a running memory update may take after the TUI closes
 SAVING_MEMORY = "正在保存记忆…"
+PROJECT_HOOKS = "已启用 {n} 条项目级 Hook（{path}），它们会自动执行"
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -48,6 +49,7 @@ def run(argv: list[str] | None = None) -> int:
              __version__, path, len(config.providers))
 
     from mycoder.command import CommandError, build_registry
+    from mycoder.hook import load_hooks
     from mycoder.instructions import instruction_sources, load_instructions
     from mycoder.mcp import load_mcp_config
     from mycoder.memory import MemoryManager
@@ -67,20 +69,24 @@ def run(argv: list[str] | None = None) -> int:
     instructions = load_instructions(cwd, home)
     instruction_files = [p for p, _ in instruction_sources(cwd, home) if p.is_file()]
     memory = MemoryManager(paths.project_memory_dir(cwd), paths.user_memory_dir())
+    # ch12 F23: hooks.yaml, project then user; a broken rule is skipped with a warning.
+    hooks, hook_warnings = load_hooks(cwd, home)
     mcp_config = load_mcp_config(cwd)
     if mcp_config.servers:
         print(f"正在连接 {len(mcp_config.servers)} 个 MCP server…", file=sys.stderr, flush=True)
     return asyncio.run(run_app(config, mcp_config, root=cwd, instructions=instructions,
                                memory=memory, commands=commands,
                                instruction_files=instruction_files, skills=skills,
-                               skill_warnings=skill_warnings))
+                               skill_warnings=skill_warnings, hooks=hooks,
+                               hook_warnings=hook_warnings))
 
 
 async def run_app(config: Any, mcp_config: Any, *, app_factory: Callable[..., Any] | None = None,
                   manager: Any = None, root: Path | None = None, instructions: str = "",
                   memory: Any = None, commands: Any = None,
                   instruction_files: Sequence[Path] = (), skills: Any = None,
-                  skill_warnings: Sequence[str] = ()) -> int:
+                  skill_warnings: Sequence[str] = (), hooks: Any = None,
+                  hook_warnings: Sequence[str] = ()) -> int:
     """Connect the MCP servers, run the TUI and close the connections, all in one event
     loop: the SDK's streams belong to the loop that created them (ch07 F9 / F11).
     With ``root`` the session archive is on and expired sessions are cleaned up in the
@@ -115,11 +121,22 @@ async def run_app(config: Any, mcp_config: Any, *, app_factory: Callable[..., An
 
                 notices += [f"⚠ {w}" for w in sync_skill_commands(commands, skills.skills())]
             extra["skills"] = skills
+        for warning in hook_warnings:
+            print(f"⚠ {warning}", file=sys.stderr, flush=True)
+        notices += [f"⚠ {w}" for w in hook_warnings]
+        if hooks is not None:
+            notices += _hook_notices(hooks, root)
+            extra["hooks"] = hooks
         app = app_factory(config, extra_tools=startup.tools, notices=notices,
                           instructions=instructions, memory=memory,
                           persist_sessions=root is not None, commands=commands,
                           instruction_files=instruction_files, **extra)
-        await app.run_async()
+        try:
+            await app.run_async()
+        finally:
+            finish = getattr(app, "finish_hooks", None)
+            if finish is not None:  # SessionEnd + background hooks, at most a few seconds
+                await finish()
         if getattr(app, "has_background", False):
             print(SAVING_MEMORY, file=sys.stderr, flush=True)
             await app.wait_background(MEMORY_EXIT_WAIT)
@@ -131,6 +148,17 @@ async def run_app(config: Any, mcp_config: Any, *, app_factory: Callable[..., An
             except Exception:
                 log.exception("session cleanup failed")
     return 0
+
+
+def _hook_notices(hooks: Any, root: Path | None) -> list[str]:
+    """ch12 F32: project hooks run commands from a repository, so say so on every start."""
+    if root is None:
+        return []
+    project = [r for r in hooks.rules if r.source.is_relative_to(root)]
+    if not project:
+        return []
+    log.info("project hooks enabled: %d from %s", len(project), project[0].source)
+    return [f"⚠ {PROJECT_HOOKS.format(n=len(project), path=project[0].source)}"]
 
 
 def _check_skills(skills: Any, mcp_tools: Sequence[Any]) -> bool:

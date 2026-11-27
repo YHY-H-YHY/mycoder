@@ -1,5 +1,5 @@
-"""ch10: the 12 built-in commands and the dispatcher, on a UI fake (no Textual);
-ch11: /skills and Skill commands."""
+"""ch10: the built-in commands and the dispatcher, on a UI fake (no Textual);
+ch11: /skills and Skill commands; ch12: /hooks (13 built-ins)."""
 
 import logging
 from pathlib import Path
@@ -10,6 +10,7 @@ from mycoder.command import (
     COMMAND_FAILED,
     DO_NOTICE,
     HELP_HEADER,
+    NO_HOOKS,
     NO_MEMORY,
     NO_SKILLS,
     NOT_WRITTEN,
@@ -23,12 +24,13 @@ from mycoder.command import (
     dispatch,
     sync_skill_commands,
 )
+from mycoder.hook import Event, HookRule, PromptAction, ShellAction
 from mycoder.permission import Mode
 from mycoder.prompt import EXECUTE_DIRECTIVE
 from mycoder.skills import ExecMode, Skill, Tier
 
-NAMES = ["clear", "compact", "do", "exit", "help", "memory", "permission", "plan", "resume",
-         "session", "skills", "status"]
+NAMES = ["clear", "compact", "do", "exit", "help", "hooks", "memory", "permission", "plan",
+         "resume", "session", "skills", "status"]
 
 
 def make_skill(name, description="说明", mode=ExecMode.INLINE, tier=Tier.BUILTIN):
@@ -49,6 +51,8 @@ class FakeUI:
         self.sid = "20261125-100000-abcd"
         self.skill_list: list[Skill] = []
         self.active: list[str] = []
+        self.rules: list[HookRule] = []
+        self.sources: list[Path] = []
 
     def notice(self, text):
         self.notices.append(text)
@@ -113,6 +117,12 @@ class FakeUI:
     def active_skills(self):
         return self.active
 
+    def hook_rules(self):
+        return self.rules
+
+    def hook_sources(self):
+        return self.sources
+
 
 @pytest.fixture
 def ui(tmp_path):
@@ -129,12 +139,12 @@ def run(reg, ui, text):
     return ui.notices[-1] if ui.notices else None
 
 
-def test_twelve_builtins(reg):
-    assert len(reg) == 12
+def test_builtins(reg):
+    assert len(reg) == 13
     assert sorted(c.name for c in reg) == NAMES
     kinds = {c.name: c.kind for c in reg}
     assert {n for n, k in kinds.items() if k is Kind.LOCAL} == {
-        "help", "status", "memory", "permission", "session", "skills"}
+        "help", "status", "memory", "permission", "session", "skills", "hooks"}
     assert {n for n, k in kinds.items() if k is Kind.PROMPT} == {"do"}
     assert not any(c.skill for c in reg)
     assert [c.name for c in reg if c.takes_args] == ["plan"]
@@ -146,7 +156,7 @@ def test_twelve_builtins(reg):
 def test_help(reg, ui):
     out = run(reg, ui, "/help")
     lines = out.splitlines()
-    assert lines[0] == HELP_HEADER and len(lines) == 13
+    assert lines[0] == HELP_HEADER and len(lines) == 14
     assert [x.split()[0] for x in lines[1:]] == [f"/{n}" for n in NAMES]
     assert "/plan [任务]" in out
     assert run(reg, ui, "/h") == out and run(reg, ui, "/HELP") == out
@@ -222,7 +232,7 @@ def test_skill_commands(reg, ui):
     assert cmd.skill and cmd.kind is Kind.PROMPT and cmd.description == "提交改动 [skill]"
     assert cmd.usage == "/commit [参数]"
     assert reg.lookup("help").skill is False
-    assert len(reg) == 14
+    assert len(reg) == 15
     run(reg, ui, "/commit 只提交文档")
     run(reg, ui, "/review")
     assert ui.calls == [("run_skill", "commit", "只提交文档"), ("run_skill", "review", "")]
@@ -231,16 +241,39 @@ def test_skill_commands(reg, ui):
     # A hot update replaces the whole set.
     assert sync_skill_commands(reg, [make_skill("test")]) == []
     assert reg.lookup("commit") is None and reg.lookup("review") is None
-    assert reg.lookup("test").skill and len(reg) == 13
+    assert reg.lookup("test").skill and len(reg) == 14
     assert [c.name for c in reg.complete("te")] == ["test"]
 
 
 def test_unregister(reg):
     reg.unregister("clear")
-    assert reg.lookup("clear") is None and reg.lookup("new") is None and len(reg) == 11
+    assert reg.lookup("clear") is None and reg.lookup("new") is None and len(reg) == 12
     reg.unregister("quit")  # an alias is not a command name
     assert reg.lookup("exit") is not None
     reg.unregister("nope")
+
+
+def test_hooks_command(reg, ui, tmp_path):
+    assert run(reg, ui, "/hooks") == NO_HOOKS
+    project, user = tmp_path / "p" / "hooks.yaml", tmp_path / "u" / "hooks.yaml"
+    ui.rules = [
+        HookRule("guard", Event.PRE_TOOL_USE, ShellAction("x"), project),
+        HookRule("hello", Event.SESSION_START, PromptAction("hi"), project, only_once=True),
+        HookRule("audit-long-name", Event.PRE_TOOL_USE, ShellAction("y"), user,
+                 is_async=True),
+    ]
+    ui.sources = [project, user]
+    lines = run(reg, ui, "/hooks").splitlines()
+    assert lines[0] == "已加载的 Hook："
+    # grouped by event in lifecycle order, dispatch order inside a group
+    assert lines[1] == "SessionStart" and lines[3] == "PreToolUse"
+    assert lines[2].split() == ["hello", "SessionStart", "prompt", "[once]"]
+    assert lines[4].split() == ["guard", "PreToolUse", "shell"]
+    assert lines[5].split() == ["audit-long-name", "PreToolUse", "shell", "[async]"]
+    assert lines[2].index("SessionStart") == lines[4].index("PreToolUse")  # columns line up
+    assert lines[-1] == f"来源：{project}、{user}"
+    ui.busy = True  # a local command, allowed during a reply
+    assert run(reg, ui, "/hooks").startswith("已加载的 Hook")
 
 
 def test_ui_commands(reg, ui):

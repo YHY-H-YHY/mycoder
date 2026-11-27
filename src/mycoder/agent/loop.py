@@ -28,6 +28,8 @@ from mycoder.agent.events import (
     CompactSkipped,
     CompactStarted,
     IterationStarted,
+    PromptBlocked,
+    PromptChecking,
     StopReason,
     ToolFinished,
     TurnEnded,
@@ -42,9 +44,10 @@ from mycoder.context.recovery import build_recovery, files_budget
 from mycoder.context.session import SessionRuntime
 from mycoder.context.tokens import request_chars
 from mycoder.conversation import Conversation
+from mycoder.hook import TOOL_RESULT_MAX, DispatchResult, Event, HookEngine
 from mycoder.memory import MemoryManager, has_memory_signal
 from mycoder.permission import Choice, Decision, Mode, PermissionEngine, Verdict
-from mycoder.prompt import build_system_prompt, plan_reminder
+from mycoder.prompt import build_system_prompt, plan_reminder, system_reminder
 from mycoder.providers.base import ChatMessage, Provider, SystemPrompt, ToolCall, ToolSpec
 from mycoder.providers.errors import ContextTooLongError, InternalError, ProviderError
 from mycoder.skills import (
@@ -86,6 +89,7 @@ NOTHING_TO_COMPACT = "上下文较短，无需压缩"
 MEMORY_EVERY_TURNS = 5  # ch09 F30: a memory update after every 5th completed turn...
 MEMORY_BUFFER_TURNS = 5  # ...looking at (at most) the turns since the last update
 SKILL_BLOCKED = "当前激活的 Skill 未开放工具 {name}，本次调用未执行。可用工具：{tools}"
+NOTIFY_DETAIL_MAX = 200  # characters of an error summary in a Notification payload
 # Why a fork Skill left no result (ch11 F12).
 FORK_REASONS = {
     StopReason.COMPLETED: "子对话没有输出",
@@ -149,6 +153,7 @@ class Agent:
                  runtime: SessionRuntime | None = None,
                  memory: MemoryManager | None = None, instructions: str = "",
                  catalog: Catalog | None = None, skills_text: str = "",
+                 hooks: HookEngine | None = None,
                  clock: Callable[[], float] = time.monotonic) -> None:
         self.provider = provider
         self.registry = registry
@@ -167,6 +172,89 @@ class Agent:
         self.skills_text = skills_text
         if catalog is not None and registry.get(LOAD_SKILL) is None:
             registry.register(LoadSkillTool(catalog, self.activate_skill))
+        # ch12: lifecycle hooks. Without an engine (or without rules) nothing changes (N2).
+        self.hooks = hooks if hooks else None
+        self._mode = Mode.DEFAULT  # the mode of the running turn, for hook payloads
+        self._session_tasks: list[asyncio.Task[None]] = []  # SessionStart / Resume dispatches
+
+    # ---- hooks (ch12) ----
+
+    def _payload(self, **fields: object) -> dict[str, object]:
+        rt = self.runtime
+        return {"session_id": rt.session_id, "cwd": str(self.ctx.cwd),
+                "mode": self._mode.value, **fields}
+
+    def _has_hook(self, event: Event) -> bool:
+        return self.hooks is not None and self.hooks.has(event)
+
+    async def _hook(self, event: Event, **fields: object) -> DispatchResult:
+        """Dispatch and wait. Never raises except on cancel (F30)."""
+        if self.hooks is None or not self.hooks.has(event):
+            return DispatchResult()
+        return await self.hooks.dispatch(event, self._payload(**fields), self.runtime.hooks)
+
+    def _hook_later(self, event: Event, **fields: object) -> asyncio.Task[None] | None:
+        """Dispatch in the background, after earlier background dispatches."""
+        if self.hooks is None:
+            return None
+        return self.hooks.background(event, self._payload(**fields), self.runtime.hooks)
+
+    def session_event(self, event: Event, mode: Mode | None = None) -> None:
+        """SessionStart / SessionResume / SessionEnd, sent by the app (F9). Runs in the
+        background; the next turn waits for a pending start so its prompts make it into
+        the first request. SessionEnd fires at most once per session."""
+        if mode is not None:
+            self._mode = mode
+        if event is Event.SESSION_END:
+            if self.runtime.hooks.ended:
+                return
+            self.runtime.hooks.ended = True
+        task = self._hook_later(event)
+        if task is not None and event is not Event.SESSION_END:
+            self._session_tasks.append(task)
+
+    async def end_session(self) -> None:
+        """On exit: SessionEnd for the current session, awaited (unless already sent)."""
+        if self.runtime.hooks.ended:
+            return
+        self.runtime.hooks.ended = True
+        await self._hook(Event.SESSION_END)
+
+    async def _wait_session_tasks(self) -> None:
+        self._session_tasks = [t for t in self._session_tasks if not t.done()]
+        if self._session_tasks:
+            await asyncio.wait(set(self._session_tasks))
+
+    def _reminder(self, mode: Mode, n: int) -> str:
+        """The supplementary message of request ``n``: the Plan Mode reminder, then the
+        prompts hooks queued since the last request (F19). Never stored."""
+        parts = [plan_reminder(n)] if mode is Mode.PLAN else []
+        prompts = self.runtime.hooks.take_prompts()
+        if prompts:
+            parts.append(system_reminder("\n\n".join(prompts)))
+        return "\n\n".join(parts)
+
+    async def _hook_gate(self, prepared: list[PreparedCall]) -> list[PreparedCall]:
+        """PreToolUse for every call that passed validation, Plan Mode and the Skill
+        whitelist, before the permission check (F9 / F28). One at a time, in order."""
+        if not self._has_hook(Event.PRE_TOOL_USE):
+            return prepared
+        out: list[PreparedCall] = []
+        for p in prepared:
+            if p.error is None and p.tool is not None:
+                result = await self._hook(Event.PRE_TOOL_USE, tool_name=p.call.name,
+                                          tool_input=dict(p.args))
+                if result.blocked:
+                    log.info("tool %s blocked by hook %s", p.call.name, result.blocked_by)
+                    p = dataclasses.replace(p, error=ToolResult.error(result.message))
+            out.append(p)
+        return out
+
+    async def _stop_hook(self, iterations: int) -> None:
+        """Stop (F9): the turn is already complete and committed, so a cancel here only
+        stops the hooks."""
+        with contextlib.suppress(asyncio.CancelledError):
+            await self._hook(Event.STOP, iterations=iterations)
 
     @property
     def window(self) -> int:
@@ -222,7 +310,9 @@ class Agent:
     async def _run_fork(self, skill: Skill, args: str, mode: Mode, provider: Provider | None,
                         emit: Callable[[AgentEvent], None]) -> None:
         t0 = self._clock()
+        self._mode = mode
         try:
+            await self._wait_session_tasks()
             registry = ToolRegistry()
             for name in self.registry.names():
                 tool = self.registry.get(name)
@@ -231,24 +321,30 @@ class Agent:
                     registry.register(tool)
             runtime = SessionRuntime(
                 self.runtime.root, f"{self.runtime.session_id}/fork-{secrets.token_hex(2)}")
+            runtime.hooks = self.runtime.hooks.child()  # same only_once record (ch12)
             child = Agent(
                 provider or self.provider, registry, self.ctx, system=self.system,
                 permissions=self.permissions,
                 conversation=Conversation(fork_history(self.history, skill.context)),
                 runtime=runtime, memory=None, instructions=self.instructions,
-                catalog=self.catalog, skills_text=self.skills_text, clock=self._clock)
+                catalog=self.catalog, skills_text=self.skills_text, hooks=self.hooks,
+                clock=self._clock)
             log.info("skill fork %s: context=%s tools=%d model=%s", skill.name,
                      skill.context.value, len(registry.names()), child.provider.config.model)
             ended: list[TurnEnded] = []
+            iterations = 0
 
             def forward(event: AgentEvent) -> None:
+                nonlocal iterations
                 if isinstance(event, TurnEnded):
                     ended.append(event)
                 else:
+                    iterations += isinstance(event, IterationStarted)
                     emit(event)
 
             # A user cancel lands inside the child's loop, which cleans up and returns.
-            await child._run(render_body(skill, args) + FORK_SUFFIX, mode, forward)
+            await child._run(render_body(skill, args) + FORK_SUFFIX, mode, forward,
+                             fire_stop=False)
             reason = ended[-1].reason if ended else StopReason.ERROR
             last = child.history[-1] if child.history else None
             final = last.content.strip() if reason is StopReason.COMPLETED and last is not None \
@@ -258,16 +354,23 @@ class Agent:
             self.conversation.commit([ChatMessage("user", fork_request(skill.name, args)),
                                       ChatMessage("assistant", text)])
             log.info("skill fork %s ended: %s", skill.name, reason.value)
+            if reason is StopReason.COMPLETED:
+                await self._stop_hook(iterations)  # once for the whole fork (F9)
+        except asyncio.CancelledError:
+            reason = StopReason.CANCELLED  # cancelled before the child started
         except Exception as e:  # a bug must not kill the session
             log.exception("skill fork crashed")
             emit(TurnFailed(InternalError(f"{type(e).__name__}: {e}")))
             reason = StopReason.ERROR
         emit(TurnEnded(reason, self._clock() - t0))
 
-    def start_turn(self, user_text: str, mode: Mode = Mode.DEFAULT) -> Turn:
-        """Start the loop in a background task and return its handle."""
+    def start_turn(self, user_text: str, mode: Mode = Mode.DEFAULT, *,
+                   check_prompt: bool = False) -> Turn:
+        """Start the loop in a background task and return its handle. ``check_prompt``:
+        a message the user typed, checked by UserPromptSubmit hooks first (ch12 F29)."""
         queue: asyncio.Queue[AgentEvent] = asyncio.Queue()
-        task = asyncio.create_task(self._run(user_text, mode, queue.put_nowait))
+        task = asyncio.create_task(self._run(user_text, mode, queue.put_nowait,
+                                             check_prompt=check_prompt))
         return Turn(task, queue)
 
     def start_compact(self, mode: Mode = Mode.DEFAULT,
@@ -298,6 +401,7 @@ class Agent:
     async def _run_compact(self, mode: Mode, trigger: Trigger,
                            emit: Callable[[AgentEvent], None]) -> None:
         t0 = self._clock()
+        self._mode = mode
         tools = self._tools(mode)
         try:
             await self._compact(trigger, emit, tools, [])
@@ -310,9 +414,10 @@ class Agent:
             reason = StopReason.ERROR
         emit(TurnEnded(reason, self._clock() - t0))
 
-    async def _run(self, user_text: str, mode: Mode,
-                   emit: Callable[[AgentEvent], None]) -> None:
+    async def _run(self, user_text: str, mode: Mode, emit: Callable[[AgentEvent], None], *,
+                   check_prompt: bool = False, fire_stop: bool = True) -> None:
         t0 = self._clock()
+        self._mode = mode
         pending: list[ChatMessage] = [ChatMessage("user", user_text)]
         committed = False  # has any segment of this turn reached the history?
         unknown_streak = 0
@@ -331,15 +436,25 @@ class Agent:
             log.info("turn ended: %s after %d iteration(s)", reason.value, iterations)
 
         try:
+            await self._wait_session_tasks()  # SessionStart prompts reach request 1
+            if check_prompt and self._has_hook(Event.USER_PROMPT_SUBMIT):
+                emit(PromptChecking())
+                checked = await self._hook(Event.USER_PROMPT_SUBMIT, prompt=user_text)
+                if checked.blocked:  # nothing was committed or sent (F29)
+                    log.info("prompt blocked by hook %s", checked.blocked_by)
+                    emit(PromptBlocked(checked.message))
+                    emit(TurnEnded(StopReason.BLOCKED, self._clock() - t0))
+                    return
             for n in range(1, MAX_ITERATIONS + 1):
                 iterations = n
                 emit(IterationStarted(n))
                 # Every iteration: a Skill activated mid-turn narrows the next request (F15).
                 tools = self._tools(mode)
-                # Per-request supplementary message; never added to pending or the history.
-                reminder = plan_reminder(n) if mode is Mode.PLAN else ""
                 if self.runtime.should_auto_compact(self._estimate(tools, pending), self.window):
                     await self._compact(Trigger.AUTO, emit, tools, pending)  # failure: go on
+                await self._hook(Event.PRE_USER_MESSAGE, prompt=user_text, iteration=n)
+                # Per-request supplementary message; never added to pending or the history.
+                reminder = self._reminder(mode, n)
                 reply = await self._request(tools, pending, reminder, emit)
                 if reply.usage is not None:
                     u = reply.usage
@@ -351,11 +466,14 @@ class Agent:
                 if not reply.calls:
                     commit(pending + [assistant])
                     self._after_turn(user_text, turn_msgs)
+                    if fire_stop:
+                        await self._stop_hook(n)
                     end(StopReason.COMPLETED)
                     return
 
-                prepared, asks = self._gate(
-                    [self._prepare(call, mode) for call in reply.calls], mode)
+                checked_calls = await self._hook_gate(
+                    [self._prepare(call, mode) for call in reply.calls])
+                prepared, asks = self._gate(checked_calls, mode)
                 pending.append(assistant)
                 results: list[ToolResult | None] = [None] * len(prepared)
                 running = (prepared, results)
@@ -364,8 +482,18 @@ class Agent:
                                   batch: list[PreparedCall] = prepared) -> Choice:
                     return await self._approve(batch[index], verdict, emit)
 
-                await execute_batched(prepared, self.registry, self.ctx, emit, results,
-                                      asks=asks, approve=approve)
+                async def post(index: int, result: ToolResult,
+                               batch: list[PreparedCall] = prepared) -> None:
+                    p = batch[index]
+                    await self._hook(Event.POST_TOOL_USE, tool_name=p.call.name,
+                                     tool_input=dict(p.args),
+                                     tool_result=result.content[:TOOL_RESULT_MAX],
+                                     is_error=result.is_error)
+
+                await execute_batched(
+                    prepared, self.registry, self.ctx, emit, results, asks=asks,
+                    approve=approve,
+                    after=post if self._has_hook(Event.POST_TOOL_USE) else None)
                 # Layer 1 (ch08 F4): oversized results leave the context before the commit.
                 outcome = await asyncio.to_thread(
                     offload_results, _tool_messages(prepared, results),
@@ -399,6 +527,8 @@ class Agent:
             end(StopReason.CANCELLED)
         except ProviderError as e:
             emit(TurnFailed(e))
+            self._hook_later(Event.NOTIFICATION, kind="error",
+                             detail=_clip(str(e), NOTIFY_DETAIL_MAX))
             end(StopReason.ERROR)
         except Exception as e:  # a bug must not kill the session
             log.exception("agent loop crashed")
@@ -484,6 +614,7 @@ class Agent:
             log.info("compact %s skipped: nothing to compact", trigger.value)
             return False
         old, tail = split
+        await self._hook(Event.PRE_COMPACT, trigger=trigger.value)
         before = self._estimate(tools, pending)
         emit(CompactStarted(trigger))
         t0 = self._clock()
@@ -518,6 +649,8 @@ class Agent:
         log.info("compact %s ok: %d -> %d tokens, %d -> %d messages, %.1fs", trigger.value,
                  before, after, len(old) + len(tail), len(self.conversation.history),
                  self._clock() - t0)
+        await self._hook(Event.POST_COMPACT, trigger=trigger.value, before_tokens=before,
+                         after_tokens=after)
         return True
 
     def _resolve(self, raw: str) -> Path:
@@ -596,6 +729,7 @@ class Agent:
                        emit: Callable[[AgentEvent], None]) -> Choice:
         """Layer 5: ask the user and wait. A turn cancel cancels the wait."""
         future: asyncio.Future[Choice] = asyncio.get_running_loop().create_future()
+        self._hook_later(Event.NOTIFICATION, kind="approval", detail=p.call.name)
         emit(ApprovalRequested(p.call.id, p.display_name, _detail(p), verdict.reason,
                                verdict.choices, future))
         choice = await future
@@ -606,6 +740,11 @@ class Agent:
             except OSError as e:
                 log.warning("could not save permanent rule: %s", type(e).__name__)
         return choice
+
+
+def _clip(text: str, limit: int) -> str:
+    text = " ".join(text.split())
+    return text if len(text) <= limit else text[:limit] + "…"
 
 
 def _detail(p: PreparedCall) -> str:

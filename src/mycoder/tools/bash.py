@@ -92,7 +92,8 @@ async def _spawn(command: str, ctx: ToolContext) -> asyncio.subprocess.Process:
     )
 
 
-def _kill_tree(proc: asyncio.subprocess.Process) -> None:
+def kill_tree(proc: asyncio.subprocess.Process) -> None:
+    """Kill a shell and everything it started (also used by ch12 hooks)."""
     if proc.returncode is not None:
         return
     try:
@@ -105,6 +106,9 @@ def _kill_tree(proc: asyncio.subprocess.Process) -> None:
         pass
     with contextlib.suppress(ProcessLookupError, OSError):
         proc.kill()
+
+
+_kill_tree = kill_tree
 
 
 def _decode(data: bytes | None) -> str:

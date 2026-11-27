@@ -18,6 +18,7 @@ class StopReason(Enum):
     CANCELLED = "cancelled"
     UNKNOWN_TOOLS = "unknown_tools"
     ERROR = "error"
+    BLOCKED = "blocked"  # ch12: a UserPromptSubmit hook stopped the message
 
 
 @dataclass(frozen=True)
@@ -93,6 +94,17 @@ class TurnFailed:
 
 
 @dataclass(frozen=True)
+class PromptChecking:
+    """ch12 F29: UserPromptSubmit hooks are checking the message; nothing is in the
+    history yet. Until IterationStarted, a TurnEnded means the message was not sent."""
+
+
+@dataclass(frozen=True)
+class PromptBlocked:
+    message: str  # "[hook name] reason"; followed by TurnEnded(BLOCKED)
+
+
+@dataclass(frozen=True)
 class TurnEnded:
     reason: StopReason
     elapsed: float  # seconds; always the last event of a turn
@@ -102,4 +114,5 @@ AgentEvent = (
     IterationStarted | TextChunk | ToolStarted | ToolFinished | ApprovalRequested
     | UsageReport | TurnFailed | TurnEnded
     | CompactStarted | CompactFinished | CompactFailed | CompactSkipped
+    | PromptChecking | PromptBlocked
 )

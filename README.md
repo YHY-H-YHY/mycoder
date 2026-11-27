@@ -91,6 +91,7 @@ mycoder
 | `/resume` | | 恢复历史会话 | 不可用 |
 | `/clear` | `/new` | 结束当前会话、开新会话（对话区与 token 清零，旧会话可用 `/resume` 找回） | 不可用 |
 | `/skills` | | 列出可用的 Skill（名字、模式、来源、说明，`*` 表示已激活） | 可用 |
+| `/hooks` | | 按事件分组列出已加载的 Hook（名字、事件、动作类型、`[once]`/`[async]`）及来源文件 | 可用 |
 | `/exit` | `/quit` | 退出（回复进行中会先取消） | 可用 |
 
 回复进行中输入「不可用」的命令会提示「请等待当前任务完成」。未知命令提示「输入 /help 查看可用命令」；不接受参数的命令带了参数会提示「/命令 不接受参数」。
@@ -134,6 +135,57 @@ model: deepseek-reasoner     # 可选，仅 fork：供应商名，或当前供�
   | `/test [范围]` | fork（最近 3 轮） | 识别项目类型、运行测试并汇总失败原因 |
 
   在项目或用户目录放一个同名 Skill 即可覆盖内置版本。
+
+## Hook
+
+Hook 让你在 Agent 生命周期的固定时刻自动做事：拦截危险的工具调用、写完代码自动格式化、给模型补充上下文、通知外部系统。每条规则由「事件 + 条件 + 动作」组成，写在 YAML 里：
+
+```yaml
+hooks:
+  - name: no-env-write              # 必填，唯一；用于日志、/hooks 和 only_once
+    event: PreToolUse               # 必填
+    if:                             # 可选：all_of（全部满足）或 any_of（任一满足），二选一
+      all_of:
+        - field: tool_name
+          match: { type: exact, value: write_file }
+        - field: tool_input.path
+          match: { type: glob, value: "**/.env*" }
+    action: { type: shell, command: "echo 不要写 .env >&2; exit 2" }
+    timeout: 5s                     # 可选：默认 30s，范围 0.1s–10m
+  - name: fmt
+    event: PostToolUse
+    async: true                     # 可选：后台执行，不等待（拦截类事件不允许）
+    if: { any_of: [ { field: tool_input.path, match: { type: regex, value: "\\.py$" } } ] }
+    action: { type: shell, command: "ruff format ." }
+  - name: zh
+    event: SessionStart
+    only_once: true                 # 可选：每个会话只执行一次
+    action: { type: prompt, text: 请用中文回复 }
+```
+
+- **配置文件**：项目 `.mycoder/hooks.yaml` 和用户 `~/.mycoder/hooks.yaml`，两者叠加，项目级先执行，同一文件内按书写顺序；名字重复时保留先加载的一条。写错的规则被跳过，启动时在终端和对话区给出 ⚠ 提示，不影响其它规则和启动。加载到项目级 Hook 时，对话区会提醒「已启用 N 条项目级 Hook……它们会自动执行」——打开别人的仓库前先看看它的 `hooks.yaml`。
+- **事件**：
+
+  | 层级 | 事件 | 时机 | 额外字段 |
+  | --- | --- | --- | --- |
+  | 会话 | `SessionStart` / `SessionResume` / `SessionEnd` | 启动及 `/clear` 后 / `/resume` 后 / 退出、`/clear`、`/resume` 时 | — |
+  | 轮次 | `UserPromptSubmit`（可拦截） | 你直接输入的消息发出前 | `prompt` |
+  | 轮次 | `Stop` | 一轮正常结束（出错、取消不触发） | `iterations` |
+  | 消息 | `PreUserMessage` | 每次请求模型前 | `prompt`、`iteration` |
+  | 工具 | `PreToolUse`（可拦截） | 参数校验之后、权限确认之前 | `tool_name`、`tool_input` |
+  | 工具 | `PostToolUse` | 每个工具结果出来后（包括被拒绝的） | 另加 `tool_result`（前 2000 字）、`is_error` |
+  | 系统 | `PreCompact` / `PostCompact` | 压缩开始前 / 成功后 | `trigger`，Post 另有 `before_tokens`、`after_tokens` |
+  | 系统 | `Notification` | 需要你确认、或请求出错时 | `kind`（approval / error）、`detail` |
+
+  每个 payload 都有 `event`、`session_id`、`cwd`、`mode`。
+- **条件**：`field` 用点号取 payload 里的字段（如 `tool_input.command`），`match.type` 为 `exact` / `glob` / `regex`（搜索，不锚定）/ `not`（`inner` 里再写一个 match）。glob 中 `*` 不跨 `/`、`**` 跨目录，Windows 上不区分大小写。
+- **动作**：
+  - `shell`：用 bash 工具同一个 shell（Windows 为 PowerShell）执行 `command`，payload 以 JSON 从 stdin 传入。退出码 0 = 通过，**2 = 拦截**（stderr 作为原因），其它 = 失败。
+  - `prompt`：把 `text` 作为 `<system-reminder>` 附在下一次请求里（只发一次，不进历史）。
+  - `http`：向 `url` 发请求（`method` 默认 POST，可选 `headers`、`body` 模板，`{tool_name}` 这类占位符取 payload 字段；不写 body 时发送 payload JSON）。2xx 且返回 `{"decision": "block", "reason": "…"}` 表示拦截。
+  - `subagent`：占位，目前只记一条日志。
+- **拦截**：`PreToolUse` 被拦时工具不执行，`[hook 名字] 原因` 作为工具结果交给模型，让它换个做法；`UserPromptSubmit` 被拦时消息不会发出，对话区显示原因，原文退回输入框。第一条拦截生效后，同一事件后面的规则不再执行。
+- **失败不影响主流程**：超时、命令出错、HTTP 失败都只写日志（`mycoder.log`，不含 payload 内容），Agent 照常继续。按 Esc 取消一轮时，正在执行的 Hook 会被一并终止。退出时最多等 5 秒让后台 Hook 收尾。
 
 ## 工具
 
@@ -206,6 +258,17 @@ model: deepseek-reasoner     # 可选，仅 fork：供应商名，或当前供�
 | `Edit(src/**/*.py)` | 修改 `src` 下任意层的 `.py` 文件 |
 
 复合命令（`&&`、`||`、`;`、`|`）会拆成几段：任何一段命中 deny / ask 就按 deny / ask 处理；放行要求每一段都被 allow 规则覆盖，所以 `Bash(git *)` 不会顺带放行 `git status; Remove-Item x`。
+
+模式前缀（与 Hook 条件同一套匹配语法）：
+
+| 写法 | 含义 |
+| --- | --- |
+| `Bash(=git push)` | 精确匹配，`*` 等字符按字面处理 |
+| `Bash(~^npm (run|test))` | 正则（搜索，不锚定） |
+| `Bash(!git *)` | 取反：不以 `git ` 开头的命令（可嵌套，如 `!~…`） |
+| `Bash(\=x)` | 反斜杠转义：以 `=`、`~`、`!` 开头的普通 glob |
+
+没有前缀的写法和以前一样是 glob。
 
 ### 配置文件
 

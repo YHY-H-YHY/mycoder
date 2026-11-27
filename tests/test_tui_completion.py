@@ -5,8 +5,8 @@ from mycoder.tui.widgets import ModeNotice, UserMessage
 from tests.conftest import HANG
 from tests.test_tui import SIZE, make_app, plain, submit, wait_idle
 
-ALL = ["clear", "compact", "do", "exit", "help", "memory", "permission", "plan", "resume",
-       "session", "skills", "status"]
+ALL = ["clear", "compact", "do", "exit", "help", "hooks", "memory", "permission", "plan",
+       "resume", "session", "skills", "status"]
 
 
 async def type_text(pilot, text: str) -> None:

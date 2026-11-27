@@ -1,17 +1,21 @@
-"""The 12 built-in commands (ch10 F10-F21; ch11 F18/F19: /review became a built-in Skill,
-/skills lists the Skills)."""
+"""The 13 built-in commands (ch10 F10-F21; ch11 F18/F19: /review became a built-in Skill,
+/skills lists the Skills; ch12 F31: /hooks lists the hooks)."""
 
 from __future__ import annotations
 
 from mycoder.command.model import Command, Handler, Kind, display_width, pad, two_columns
 from mycoder.command.registry import Registry
 from mycoder.command.ui import UI
+from mycoder.hook import Event
 from mycoder.permission import Mode
 from mycoder.prompt import EXECUTE_DIRECTIVE
 
 PLAN_NOTICE = "已进入计划模式：只开放只读工具，输入 /do 开始执行"
 DO_NOTICE = "已切回 default 模式"
 NO_SKILLS = "没有可用的 Skill"
+NO_HOOKS = "没有已加载的 Hook"
+HOOKS_HEADER = "已加载的 Hook："
+HOOKS_SOURCES = "来源："
 SKILLS_HEADER = "可用 Skill（* 已激活）："
 NO_MEMORY = "没有已加载的记忆文件"
 NEW_SESSION = "已开始新会话 {id}"
@@ -98,6 +102,24 @@ def _skills(ui: UI, args: str) -> None:
     ui.notice("\n".join(lines))
 
 
+def _hooks(ui: UI, args: str) -> None:
+    rules = ui.hook_rules()
+    if not rules:
+        ui.notice(NO_HOOKS)
+        return
+    rows = [(r.name, r.event.value, r.action.type, " ".join(r.flags)) for r in rules]
+    widths = [max(display_width(row[i]) for row in rows) + 2 for i in range(3)]
+    lines = [HOOKS_HEADER]
+    for event in Event:  # grouped in lifecycle order; dispatch order within a group
+        group = [row for row in rows if row[1] == event.value]
+        if group:
+            lines.append(event.value)
+            lines += [("  " + "".join(pad(row[i], widths[i]) for i in range(3)) + row[3])
+                      .rstrip() for row in group]
+    lines.append(HOOKS_SOURCES + "、".join(str(p) for p in ui.hook_sources()))
+    ui.notice("\n".join(lines))
+
+
 def _exit(ui: UI, args: str) -> None:
     ui.exit_app()
 
@@ -119,6 +141,7 @@ def register_builtins(registry: Registry) -> None:
         Command("clear", "结束当前会话，开始一个新会话（旧会话可用 /resume 找回）", Kind.UI,
                 _clear, aliases=("new",)),
         Command("skills", "列出可用的 Skill（* 表示已激活）", Kind.LOCAL, _skills),
+        Command("hooks", "列出已加载的 Hook（按事件分组）及其配置文件", Kind.LOCAL, _hooks),
         Command("exit", "退出 mycoder（也可以在空闲时按 Ctrl+C）", Kind.UI, _exit,
                 aliases=("quit",), any_time=True),
     ):

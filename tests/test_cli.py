@@ -102,8 +102,8 @@ def test_startup_loads_instructions_memory_and_cleans(env):
     assert "回复简洁" in app.memory.render_index()
     assert app._persist is True
     assert [p.name for p in sessions.iterdir()] == ["1717000000-abc12345"]
-    # ch10: 12 built-ins; ch11: plus the three built-in Skills
-    assert len(app.commands) == 15
+    # ch10: 12 built-ins; ch11: plus the three built-in Skills; ch12: /hooks
+    assert len(app.commands) == 16
     assert sorted(c.name for c in app.commands if c.skill) == ["commit", "review", "test"]
     assert app.skill_catalog.names() == ["commit", "review", "test"]
     assert app.instruction_files == (cwd / "MYCODER.md",)
@@ -254,3 +254,63 @@ def test_logging_redacts(env):
     log_text = (home / "logs" / "mycoder.log").read_text(encoding="utf-8")
     assert "starting" in log_text
     assert "sk-test-1234567890" not in log_text
+
+
+HOOKS = """\
+hooks:
+  - name: guard
+    event: PreToolUse
+    action: { type: shell, command: "exit 2" }
+  - name: broken
+    event: NoSuchEvent
+    action: { type: prompt, text: x }
+"""
+
+
+def test_hooks_loaded_with_warnings_and_notice(env, capsys, monkeypatch):
+    import mycoder.cli
+
+    home, cwd, _ = env
+    write_user(home, GOOD.format(name="user"))
+    write_skill(cwd / ".mycoder" / "hooks.yaml", HOOKS)
+    write_skill(home / "hooks.yaml", "hooks:\n  - name: mine\n    event: Stop\n"
+                "    action: { type: prompt, text: y }\n")
+    finished = []
+
+    async def fake_finish(self, timeout=5.0):
+        finished.append(self)
+
+    monkeypatch.setattr(MyCoderApp, "finish_hooks", fake_finish)
+    assert cli.run([]) == 0
+    [app] = mycoder.cli._last_apps
+    assert [r.name for r in app.hooks.rules] == ["guard", "mine"]
+    assert app.hook_sources() == [cwd / ".mycoder" / "hooks.yaml", home / "hooks.yaml"]
+    err = capsys.readouterr().err
+    assert "未知事件" in err and 'Hook "broken"' in err
+    notices = app._notices
+    assert any(n.startswith("⚠") and "未知事件" in n for n in notices)
+    assert any("已启用 1 条项目级 Hook" in n and "它们会自动执行" in n for n in notices)
+    assert finished == [app]  # SessionEnd and background hooks get their chance on exit
+
+
+def test_user_hooks_only_no_project_notice(env):
+    import mycoder.cli
+
+    home, cwd, _ = env
+    write_user(home, GOOD.format(name="user"))
+    write_skill(home / "hooks.yaml", "hooks:\n  - name: mine\n    event: Stop\n"
+                "    action: { type: prompt, text: y }\n")
+    assert cli.run([]) == 0
+    [app] = mycoder.cli._last_apps
+    assert [r.name for r in app.hook_rules()] == ["mine"]
+    assert not any("项目级 Hook" in n for n in app._notices)
+
+
+def test_no_hooks_files(env):
+    import mycoder.cli
+
+    home, cwd, _ = env
+    write_user(home, GOOD.format(name="user"))
+    assert cli.run([]) == 0
+    [app] = mycoder.cli._last_apps
+    assert app.hook_rules() == [] and app.hook_sources() == []

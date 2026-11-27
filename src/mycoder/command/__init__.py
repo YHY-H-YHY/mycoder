@@ -4,6 +4,7 @@ Skills as commands (ch11). Independent of the UI framework."""
 from mycoder.command.builtins import (
     DO_NOTICE,
     NEW_SESSION,
+    NO_HOOKS,
     NO_MEMORY,
     NO_SKILLS,
     NOT_WRITTEN,
@@ -33,6 +34,7 @@ __all__ = [
     "NOT_WRITTEN",
     "NO_ARGS",
     "NO_MEMORY",
+    "NO_HOOKS",
     "NO_SKILLS",
     "PLAN_NOTICE",
     "SKILLS_HEADER",
