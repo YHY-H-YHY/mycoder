@@ -13,6 +13,7 @@ import dataclasses
 import json
 import logging
 import math
+import secrets
 import time
 from collections.abc import AsyncIterator, Callable, Sequence
 from pathlib import Path
@@ -46,6 +47,20 @@ from mycoder.permission import Choice, Decision, Mode, PermissionEngine, Verdict
 from mycoder.prompt import build_system_prompt, plan_reminder
 from mycoder.providers.base import ChatMessage, Provider, SystemPrompt, ToolCall, ToolSpec
 from mycoder.providers.errors import ContextTooLongError, InternalError, ProviderError
+from mycoder.skills import (
+    FORK_FAILED,
+    FORK_SUFFIX,
+    LOAD_SKILL,
+    SYSTEM_TOOLS,
+    Catalog,
+    LoadSkillTool,
+    Skill,
+    active_entry,
+    active_section,
+    fork_history,
+    fork_request,
+    render_body,
+)
 from mycoder.tools.base import ToolContext, ToolResult
 from mycoder.tools.registry import PreparedCall, ToolRegistry
 
@@ -70,6 +85,15 @@ FILE_TOOLS = frozenset({"read_file", "write_file", "edit_file"})  # tracked for 
 NOTHING_TO_COMPACT = "上下文较短，无需压缩"
 MEMORY_EVERY_TURNS = 5  # ch09 F30: a memory update after every 5th completed turn...
 MEMORY_BUFFER_TURNS = 5  # ...looking at (at most) the turns since the last update
+SKILL_BLOCKED = "当前激活的 Skill 未开放工具 {name}，本次调用未执行。可用工具：{tools}"
+# Why a fork Skill left no result (ch11 F12).
+FORK_REASONS = {
+    StopReason.COMPLETED: "子对话没有输出",
+    StopReason.CANCELLED: "用户已取消",
+    StopReason.ERROR: "请求出错",
+    StopReason.MAX_ITERATIONS: f"达到迭代上限 {MAX_ITERATIONS} 次",
+    StopReason.UNKNOWN_TOOLS: "连续请求了不存在的工具",
+}
 
 
 class Turn:
@@ -124,6 +148,7 @@ class Agent:
                  conversation: Conversation | None = None,
                  runtime: SessionRuntime | None = None,
                  memory: MemoryManager | None = None, instructions: str = "",
+                 catalog: Catalog | None = None, skills_text: str = "",
                  clock: Callable[[], float] = time.monotonic) -> None:
         self.provider = provider
         self.registry = registry
@@ -137,6 +162,11 @@ class Agent:
         self.memory_tasks: set[asyncio.Task[None]] = set()
         self._memory_buffer: list[list[ChatMessage]] = []
         self._clock = clock
+        # ch11: the Skill catalog (its text sits in the stable prompt) and load_skill.
+        self.catalog = catalog
+        self.skills_text = skills_text
+        if catalog is not None and registry.get(LOAD_SKILL) is None:
+            registry.register(LoadSkillTool(catalog, self.activate_skill))
 
     @property
     def window(self) -> int:
@@ -145,6 +175,94 @@ class Agent:
     @property
     def history(self) -> list[ChatMessage]:
         return self.conversation.history
+
+    # ---- Skills (ch11) ----
+
+    def activate_skill(self, skill: Skill, args: str = "") -> None:
+        """Pin a Skill's rendered SOP to the environment section (F9)."""
+        self.runtime.active_skills.activate(active_entry(skill, args))
+        log.info("skill activated: %s (%s)", skill.name, skill.tier.value)
+
+    def set_skill_catalog(self, text: str) -> None:
+        """A new catalog after a hot update (F20): rebuild the stable prompt."""
+        self.skills_text = text
+        self._rebuild_stable()
+
+    def allowed_tools(self) -> frozenset[str] | None:
+        return self.runtime.active_skills.allowed_tools()
+
+    def _rebuild_stable(self) -> None:
+        memory = self.memory.render_index() if self.memory is not None else ""
+        stable = build_system_prompt(instructions=self.instructions, memory=memory,
+                                     skills=self.skills_text)
+        self.system = dataclasses.replace(self.system, stable=stable)
+
+    def _system(self) -> SystemPrompt:
+        """The system sections of the next request: the active Skills follow the
+        environment snapshot, rebuilt for every request (F9)."""
+        block = active_section(self.runtime.active_skills.entries())
+        if not block:
+            return self.system
+        env = f"{self.system.environment}\n\n{block}" if self.system.environment else block
+        return dataclasses.replace(self.system, environment=env)
+
+    def _tools(self, mode: Mode) -> list[ToolSpec]:
+        """Tools offered now: the mode filter, narrowed by the active whitelists (F15)."""
+        return self.registry.specs(read_only=mode is Mode.PLAN, allowed=self.allowed_tools(),
+                                   always=SYSTEM_TOOLS)
+
+    def start_fork(self, skill: Skill, args: str = "", mode: Mode = Mode.DEFAULT,
+                   provider: Provider | None = None) -> Turn:
+        """Run a fork Skill in an independent sub-conversation (F12)."""
+        queue: asyncio.Queue[AgentEvent] = asyncio.Queue()
+        task = asyncio.create_task(self._run_fork(skill, args, mode, provider,
+                                                  queue.put_nowait))
+        return Turn(task, queue)
+
+    async def _run_fork(self, skill: Skill, args: str, mode: Mode, provider: Provider | None,
+                        emit: Callable[[AgentEvent], None]) -> None:
+        t0 = self._clock()
+        try:
+            registry = ToolRegistry()
+            for name in self.registry.names():
+                tool = self.registry.get(name)
+                if tool is not None and name not in SYSTEM_TOOLS \
+                        and (skill.tools is None or name in skill.tools):
+                    registry.register(tool)
+            runtime = SessionRuntime(
+                self.runtime.root, f"{self.runtime.session_id}/fork-{secrets.token_hex(2)}")
+            child = Agent(
+                provider or self.provider, registry, self.ctx, system=self.system,
+                permissions=self.permissions,
+                conversation=Conversation(fork_history(self.history, skill.context)),
+                runtime=runtime, memory=None, instructions=self.instructions,
+                catalog=self.catalog, skills_text=self.skills_text, clock=self._clock)
+            log.info("skill fork %s: context=%s tools=%d model=%s", skill.name,
+                     skill.context.value, len(registry.names()), child.provider.config.model)
+            ended: list[TurnEnded] = []
+
+            def forward(event: AgentEvent) -> None:
+                if isinstance(event, TurnEnded):
+                    ended.append(event)
+                else:
+                    emit(event)
+
+            # A user cancel lands inside the child's loop, which cleans up and returns.
+            await child._run(render_body(skill, args) + FORK_SUFFIX, mode, forward)
+            reason = ended[-1].reason if ended else StopReason.ERROR
+            last = child.history[-1] if child.history else None
+            final = last.content.strip() if reason is StopReason.COMPLETED and last is not None \
+                and last.role == "assistant" else ""
+            text = final or FORK_FAILED.format(name=skill.name, reason=FORK_REASONS[reason])
+            # N3: the main history changes once, at the very end.
+            self.conversation.commit([ChatMessage("user", fork_request(skill.name, args)),
+                                      ChatMessage("assistant", text)])
+            log.info("skill fork %s ended: %s", skill.name, reason.value)
+        except Exception as e:  # a bug must not kill the session
+            log.exception("skill fork crashed")
+            emit(TurnFailed(InternalError(f"{type(e).__name__}: {e}")))
+            reason = StopReason.ERROR
+        emit(TurnEnded(reason, self._clock() - t0))
 
     def start_turn(self, user_text: str, mode: Mode = Mode.DEFAULT) -> Turn:
         """Start the loop in a background task and return its handle."""
@@ -162,7 +280,7 @@ class Agent:
 
     def needs_compaction(self, mode: Mode = Mode.DEFAULT) -> bool:
         """Whether the current history already reaches the automatic threshold."""
-        tools = self.registry.specs(read_only=mode is Mode.PLAN)
+        tools = self._tools(mode)
         return self.runtime.should_auto_compact(self._estimate(tools, []), self.window)
 
     def switch_session(self, conversation: Conversation, runtime: SessionRuntime) -> None:
@@ -180,7 +298,7 @@ class Agent:
     async def _run_compact(self, mode: Mode, trigger: Trigger,
                            emit: Callable[[AgentEvent], None]) -> None:
         t0 = self._clock()
-        tools = self.registry.specs(read_only=mode is Mode.PLAN)
+        tools = self._tools(mode)
         try:
             await self._compact(trigger, emit, tools, [])
             reason = StopReason.COMPLETED
@@ -200,7 +318,6 @@ class Agent:
         unknown_streak = 0
         iterations = 0
         running: tuple[list[PreparedCall], list[ToolResult | None]] | None = None  # tools in flight
-        tools = self.registry.specs(read_only=mode is Mode.PLAN)
         turn_msgs: list[ChatMessage] = []  # everything this turn committed (for memory)
 
         def commit(messages: list[ChatMessage]) -> None:
@@ -217,6 +334,8 @@ class Agent:
             for n in range(1, MAX_ITERATIONS + 1):
                 iterations = n
                 emit(IterationStarted(n))
+                # Every iteration: a Skill activated mid-turn narrows the next request (F15).
+                tools = self._tools(mode)
                 # Per-request supplementary message; never added to pending or the history.
                 reminder = plan_reminder(n) if mode is Mode.PLAN else ""
                 if self.runtime.should_auto_compact(self._estimate(tools, pending), self.window):
@@ -314,16 +433,14 @@ class Agent:
             if await memory.update(self.provider, messages):
                 # New index: later requests carry it. Unchanged indexes leave the system
                 # prompt (and so the cached prefix) alone.
-                stable = build_system_prompt(instructions=self.instructions,
-                                             memory=memory.render_index())
-                self.system = dataclasses.replace(self.system, stable=stable)
+                self._rebuild_stable()
         except Exception:  # the update itself never raises; this guards the rebuild
             log.exception("memory refresh failed")
 
     # ---- context management (ch08) ----
 
     def _estimate(self, tools: Sequence[ToolSpec], pending: Sequence[ChatMessage]) -> int:
-        chars = request_chars(self.system, tools, [*self.conversation.history, *pending])
+        chars = request_chars(self._system(), tools, [*self.conversation.history, *pending])
         return self.runtime.estimator.estimate(chars)
 
     async def _request(self, tools: Sequence[ToolSpec], pending: list[ChatMessage],
@@ -333,10 +450,11 @@ class Agent:
         retried = False
         while True:
             messages = self.conversation.snapshot() + pending
+            system = self._system()
             try:
                 reply = await collector.collect(
                     self.provider.stream_chat(
-                        self.system, messages, thinking=self.provider.config.thinking,
+                        system, messages, thinking=self.provider.config.thinking,
                         tools=tools, reminder=reminder,
                     ),
                     emit,
@@ -347,7 +465,7 @@ class Agent:
                 retried = True
                 continue
             if reply.usage is not None:
-                sent = request_chars(self.system, tools, messages) + len(reminder)
+                sent = request_chars(system, tools, messages) + len(reminder)
                 self.runtime.estimator.anchor(reply.usage.input_tokens, sent)
             return reply
 
@@ -393,7 +511,8 @@ class Agent:
         rt.record_success(manual=trigger is Trigger.MANUAL)
         after = self._estimate(tools, pending)
         if ratio is not None:  # report "after" on the same scale as "before"
-            chars = request_chars(self.system, tools, [*self.conversation.history, *pending])
+            chars = request_chars(self._system(), tools,
+                                  [*self.conversation.history, *pending])
             after = math.ceil(chars * ratio)
         emit(CompactFinished(trigger, before, after))
         log.info("compact %s ok: %d -> %d tokens, %d -> %d messages, %.1fs", trigger.value,
@@ -442,6 +561,13 @@ class Agent:
                 and not tool.read_only:
             # The model may still name a write tool it saw earlier; never run it.
             blocked = ToolResult.error(PLAN_BLOCKED.format(name=call.name))
+            return dataclasses.replace(prepared, error=blocked)
+        allowed = self.allowed_tools()
+        if allowed is not None and prepared.error is None and tool is not None \
+                and call.name not in allowed and call.name not in SYSTEM_TOOLS:
+            # Outside the active whitelists (ch11 F15): never run it.
+            names = "、".join(sorted(allowed | SYSTEM_TOOLS))
+            blocked = ToolResult.error(SKILL_BLOCKED.format(name=call.name, tools=names))
             return dataclasses.replace(prepared, error=blocked)
         return prepared
 

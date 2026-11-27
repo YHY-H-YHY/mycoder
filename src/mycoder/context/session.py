@@ -9,6 +9,7 @@ from pathlib import Path
 
 from mycoder.context.limits import COMPACT_RESERVE_TOKENS, MAX_AUTO_FAILURES, RECENT_FILES_MAX
 from mycoder.context.tokens import TokenEstimator
+from mycoder.skills.active import ActiveSkills
 
 SESSION_ID_RE = re.compile(r"^\d{8}-\d{6}-[0-9a-f]{4}$")
 
@@ -45,6 +46,9 @@ class SessionRuntime:
         self.auto_failures = 0
         self.auto_disabled = False
         self.turns_completed = 0  # turns that ended normally (ch09 F30)
+        # ch11 F10: activated Skills belong to the session; /clear and /resume make a new
+        # runtime, so they start empty.
+        self.active_skills = ActiveSkills()
         self._recent: dict[Path, int] = {}
         self._tick = 0
 

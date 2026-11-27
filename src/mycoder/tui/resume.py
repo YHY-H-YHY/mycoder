@@ -12,7 +12,6 @@ from textual.widget import Widget
 from textual.widgets import Input, OptionList, Static
 from textual.widgets.option_list import Option
 
-from mycoder.command import REVIEW_DIRECTIVE
 from mycoder.context.compact import is_compaction_head
 from mycoder.prompt import EXECUTE_DIRECTIVE
 from mycoder.providers.base import ChatMessage
@@ -102,7 +101,7 @@ class ResumeScreen(Screen[SessionInfo | None]):
 
 
 # Prompt commands are redrawn as the command, as they were shown when typed (ch10 F8).
-SHOWN_AS = {EXECUTE_DIRECTIVE: "/do", REVIEW_DIRECTIVE: "/review"}
+SHOWN_AS = {EXECUTE_DIRECTIVE: "/do"}
 
 
 def render_history(messages: Sequence[ChatMessage], registry: ToolRegistry,

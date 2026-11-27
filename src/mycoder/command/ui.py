@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Protocol
 
 from mycoder.permission import Mode
+from mycoder.skills import Skill
 
 
 class UI(Protocol):
@@ -53,3 +54,14 @@ class UI(Protocol):
 
     def new_session(self) -> str:
         """End this session, start a new one; returns the new session id."""
+
+    # ---- Skills (ch11) ----
+
+    def run_skill(self, name: str, args: str) -> None:
+        """Run a Skill: inline (activate + send) or fork (sub-conversation)."""
+
+    def skills(self) -> list[Skill]:
+        """The Skill catalog, sorted by name."""
+
+    def active_skills(self) -> list[str]:
+        """Names of the Skills active in this session."""

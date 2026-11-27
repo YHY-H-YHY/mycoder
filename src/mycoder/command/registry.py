@@ -37,6 +37,15 @@ class Registry:
             self._by_name[key] = cmd
         self._commands.append(cmd)
 
+    def unregister(self, name: str) -> None:
+        """Remove a command and its aliases (ch11 hot update); unknown names are ignored."""
+        cmd = self._by_name.get(name)
+        if cmd is None or cmd.name != name:
+            return
+        for key in (cmd.name, *cmd.aliases):
+            self._by_name.pop(key, None)
+        self._commands.remove(cmd)
+
     def lookup(self, name: str) -> Command | None:
         return self._by_name.get(name.lower())
 

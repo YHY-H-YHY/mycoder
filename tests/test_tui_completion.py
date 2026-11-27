@@ -6,7 +6,7 @@ from tests.conftest import HANG
 from tests.test_tui import SIZE, make_app, plain, submit, wait_idle
 
 ALL = ["clear", "compact", "do", "exit", "help", "memory", "permission", "plan", "resume",
-       "review", "session", "status"]
+       "session", "skills", "status"]
 
 
 async def type_text(pilot, text: str) -> None:
@@ -63,7 +63,7 @@ async def test_prefix_filter_and_no_alias(fake_protocol):
     async with app.run_test(size=SIZE) as pilot:
         await pilot.pause()
         await type_text(pilot, "/s")
-        assert shown(app) == ["session", "status"]
+        assert shown(app) == ["session", "skills", "status"]
         await pilot.press("backspace", "backspace", "slash", "q")
         await pilot.pause()
         assert app.prompt.text == "/q"
@@ -78,7 +78,7 @@ async def test_down_enter_runs_second_item(fake_protocol):
         await type_text(pilot, "/s")
         await pilot.press("down", "enter")
         await pilot.pause()
-        assert last_notice(app).startswith("模式")
+        assert last_notice(app) == "没有可用的 Skill"  # /skills, the second item
         assert app.prompt.text == "" and not app.completion.active
         assert fake_protocol.requests == []
 

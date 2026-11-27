@@ -1,8 +1,9 @@
-"""The 12 built-in commands (ch10 F10-F21)."""
+"""The 12 built-in commands (ch10 F10-F21; ch11 F18/F19: /review became a built-in Skill,
+/skills lists the Skills)."""
 
 from __future__ import annotations
 
-from mycoder.command.model import Command, Handler, Kind, two_columns
+from mycoder.command.model import Command, Handler, Kind, display_width, pad, two_columns
 from mycoder.command.registry import Registry
 from mycoder.command.ui import UI
 from mycoder.permission import Mode
@@ -10,11 +11,8 @@ from mycoder.prompt import EXECUTE_DIRECTIVE
 
 PLAN_NOTICE = "已进入计划模式：只开放只读工具，输入 /do 开始执行"
 DO_NOTICE = "已切回 default 模式"
-REVIEW_DIRECTIVE = (
-    "请审查本次对话中涉及的代码改动：指出潜在的 bug 和边界问题、可读性问题，"
-    "以及可以简化的地方。按严重程度从高到低列出，每条给出文件位置和修改建议；"
-    "如果还没有看过相关代码，先读取再审查。"
-)
+NO_SKILLS = "没有可用的 Skill"
+SKILLS_HEADER = "可用 Skill（* 已激活）："
 NO_MEMORY = "没有已加载的记忆文件"
 NEW_SESSION = "已开始新会话 {id}"
 NOT_WRITTEN = "（尚未写入）"
@@ -85,8 +83,19 @@ def _clear(ui: UI, args: str) -> None:
     ui.notice(NEW_SESSION.format(id=ui.new_session()))
 
 
-def _review(ui: UI, args: str) -> None:
-    ui.send_prompt("/review", REVIEW_DIRECTIVE)
+def _skills(ui: UI, args: str) -> None:
+    skills = ui.skills()
+    if not skills:
+        ui.notice(NO_SKILLS)
+        return
+    active = set(ui.active_skills())
+    cols = [(s.name, s.mode.value, s.tier.label, s.description) for s in skills]
+    widths = [max(display_width(row[i]) for row in cols) + 2 for i in range(3)]
+    lines = [SKILLS_HEADER]
+    for skill, row in zip(skills, cols, strict=True):
+        mark = "*" if skill.name in active else " "
+        lines.append(mark + " " + "".join(pad(row[i], widths[i]) for i in range(3)) + row[3])
+    ui.notice("\n".join(lines))
 
 
 def _exit(ui: UI, args: str) -> None:
@@ -109,7 +118,7 @@ def register_builtins(registry: Registry) -> None:
         Command("resume", "恢复历史会话：列出之前的会话，选择后接着聊", Kind.UI, _resume),
         Command("clear", "结束当前会话，开始一个新会话（旧会话可用 /resume 找回）", Kind.UI,
                 _clear, aliases=("new",)),
-        Command("review", "让模型审查本次对话中的代码改动", Kind.PROMPT, _review),
+        Command("skills", "列出可用的 Skill（* 表示已激活）", Kind.LOCAL, _skills),
         Command("exit", "退出 mycoder（也可以在空闲时按 Ctrl+C）", Kind.UI, _exit,
                 aliases=("quit",), any_time=True),
     ):

@@ -6,6 +6,7 @@ import asyncio
 import json
 import logging
 import re
+from collections.abc import Collection
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -55,9 +56,13 @@ class ToolRegistry:
     def names(self) -> list[str]:
         return list(self._tools)
 
-    def specs(self, *, read_only: bool = False) -> list[ToolSpec]:
-        """Tool specs in registration order; ``read_only=True`` keeps only read-only tools."""
-        return [t.spec() for t in self._tools.values() if t.read_only or not read_only]
+    def specs(self, *, read_only: bool = False, allowed: Collection[str] | None = None,
+              always: Collection[str] = ()) -> list[ToolSpec]:
+        """Tool specs in registration order; ``read_only=True`` keeps only read-only tools.
+        ``allowed`` (ch11 F15) keeps only those names, plus the ``always`` ones."""
+        return [t.spec() for t in self._tools.values()
+                if (t.read_only or not read_only)
+                and (allowed is None or t.name in allowed or t.name in always)]
 
     def prepare(self, call: ToolCall) -> PreparedCall:
         """Parse and validate a call without running it. Problems become ``error``."""

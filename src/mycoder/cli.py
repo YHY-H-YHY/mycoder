@@ -51,6 +51,7 @@ def run(argv: list[str] | None = None) -> int:
     from mycoder.instructions import instruction_sources, load_instructions
     from mycoder.mcp import load_mcp_config
     from mycoder.memory import MemoryManager
+    from mycoder.skills import Catalog, SkillRoots
 
     try:  # ch10 F2: a clashing command name stops the start, before the TUI
         commands = build_registry()
@@ -58,6 +59,9 @@ def run(argv: list[str] | None = None) -> int:
         log.error("command registration failed: %s", e)
         print(f"命令注册失败：{e}", file=sys.stderr)
         return 1
+    # ch11 F5: the three Skill tiers; a broken file is skipped with a warning (F4).
+    skills = Catalog(SkillRoots.default(cwd))
+    skill_warnings = skills.load()
     # ch09 F36: project instructions and the memory index, loaded once.
     home = paths.mycoder_home()
     instructions = load_instructions(cwd, home)
@@ -68,17 +72,20 @@ def run(argv: list[str] | None = None) -> int:
         print(f"正在连接 {len(mcp_config.servers)} 个 MCP server…", file=sys.stderr, flush=True)
     return asyncio.run(run_app(config, mcp_config, root=cwd, instructions=instructions,
                                memory=memory, commands=commands,
-                               instruction_files=instruction_files))
+                               instruction_files=instruction_files, skills=skills,
+                               skill_warnings=skill_warnings))
 
 
 async def run_app(config: Any, mcp_config: Any, *, app_factory: Callable[..., Any] | None = None,
                   manager: Any = None, root: Path | None = None, instructions: str = "",
                   memory: Any = None, commands: Any = None,
-                  instruction_files: Sequence[Path] = ()) -> int:
+                  instruction_files: Sequence[Path] = (), skills: Any = None,
+                  skill_warnings: Sequence[str] = ()) -> int:
     """Connect the MCP servers, run the TUI and close the connections, all in one event
     loop: the SDK's streams belong to the loop that created them (ch07 F9 / F11).
     With ``root`` the session archive is on and expired sessions are cleaned up in the
-    background (ch09 F23)."""
+    background (ch09 F23). With ``skills`` every whitelist is checked once the MCP tools
+    are known; an unknown tool stops the start (ch11 F16)."""
     from mycoder.mcp import McpManager
 
     if app_factory is None:
@@ -97,10 +104,21 @@ async def run_app(config: Any, mcp_config: Any, *, app_factory: Callable[..., An
             print(f"⚠ {warning}", file=sys.stderr, flush=True)  # visible before the TUI
         if startup.tools:
             log.info("mcp tools registered: %d", len(startup.tools))
-        app = app_factory(config, extra_tools=startup.tools, notices=startup.notices(),
+        notices = list(startup.notices())
+        extra: dict[str, Any] = {}
+        if skills is not None:
+            if not _check_skills(skills, startup.tools):
+                return 1
+            notices += [f"⚠ {w}" for w in skill_warnings]
+            if commands is not None:
+                from mycoder.command import sync_skill_commands
+
+                notices += [f"⚠ {w}" for w in sync_skill_commands(commands, skills.skills())]
+            extra["skills"] = skills
+        app = app_factory(config, extra_tools=startup.tools, notices=notices,
                           instructions=instructions, memory=memory,
                           persist_sessions=root is not None, commands=commands,
-                          instruction_files=instruction_files)
+                          instruction_files=instruction_files, **extra)
         await app.run_async()
         if getattr(app, "has_background", False):
             print(SAVING_MEMORY, file=sys.stderr, flush=True)
@@ -113,6 +131,24 @@ async def run_app(config: Any, mcp_config: Any, *, app_factory: Callable[..., An
             except Exception:
                 log.exception("session cleanup failed")
     return 0
+
+
+def _check_skills(skills: Any, mcp_tools: Sequence[Any]) -> bool:
+    """ch11 F16: every whitelist entry must name a core tool, a connected MCP tool or
+    load_skill. Prints the problems and returns False otherwise."""
+    from mycoder.skills import LOAD_SKILL
+    from mycoder.tools import default_registry
+
+    skills.set_known_tools([*default_registry().names(), *(t.name for t in mcp_tools),
+                            LOAD_SKILL])
+    errors = skills.tool_errors()
+    for error in errors:
+        print(f"Skill 校验失败：{error}", file=sys.stderr)
+    if errors:
+        log.error("skill validation failed: %d unknown tool(s)", len(errors))
+        return False
+    log.info("skills ready: %d", len(skills.skills()))
+    return True
 
 
 def main() -> None:

@@ -23,6 +23,7 @@ set PYTHONIOENCODING=utf-8
 | `ch08/` | `ui_smoke.py`：上下文管理场景 e1（小窗口自动压缩）、e2（大工具结果落盘）、e3（`/compact` 与未知命令）、e4（非法 `context_window` 启动报错），最后扫描日志 |
 | `ch09/` | `e2e.py`：项目记忆与会话持久化场景 E1–E9（冷启动存档、MYCODER.md 分层与 @include、工具记录、自动笔记、`/resume` 恢复、记忆注入、坏行与崩溃尾行、过期清理），用户级目录隔离 |
 | `ch10/` | `e2e.py`：斜杠命令场景 E1–E8（纯本地命令、补全菜单、`/plan` `/do`、`/review`、回复中的命令、`/clear` 后 `/resume`、未知命令与多余参数、命令名冲突阻止真实 cli 启动） |
+| `ch11/` | `e2e.py`：Skill 场景 E1–E8（目录与 `/skills`、模型主动 `load_skill`、`/commit` inline 真实提交、`/review` fork full、`/test` fork recent、热更新增删改、`/clear` 清空激活、白名单未知工具阻止真实 cli 启动）+ 日志脱敏检查 |
 
 断网跑全量测试：
 

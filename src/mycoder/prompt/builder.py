@@ -14,9 +14,11 @@ def assemble(modules: Iterable[Module]) -> str:
 
 
 def build_system_prompt(extra: Iterable[Module] = (), *, instructions: str = "",
-                        memory: str = "") -> str:
+                        memory: str = "", skills: str = "") -> str:
     """The stable system prompt: fixed modules, then the optional slots — project
-    instructions (80) and the long-term memory index (100), ch09 F8/F29. Empty slots are
-    skipped, so with neither the result equals the ch08 prompt byte for byte."""
-    return assemble([*FIXED_MODULES, *optional_modules(custom=instructions, memory=memory),
+    instructions (80), the Skill catalog (90, ch11 F7) and the long-term memory index (100),
+    ch09 F8/F29. Empty slots are skipped, so with none of them the result equals the ch08
+    prompt byte for byte."""
+    return assemble([*FIXED_MODULES,
+                     *optional_modules(custom=instructions, skills=skills, memory=memory),
                      *extra])

@@ -31,6 +31,7 @@ class Command:
     arg_hint: str | None = None  # e.g. "[任务]"; None: takes no arguments
     hidden: bool = False  # dispatchable, but not in /help or the completion menu
     any_time: bool = False  # allowed while a turn runs (/exit)
+    skill: bool = False  # registered from a Skill (ch11 F17); replaced on a hot update
 
     @property
     def takes_args(self) -> bool:

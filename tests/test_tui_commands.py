@@ -1,8 +1,6 @@
 """Slash commands in the app: ch08 /compact and notices, ch10 built-ins and busy rules."""
 
-import json
-
-from mycoder.command import HELP_HEADER, REVIEW_DIRECTIVE, WAIT_FOR_TURN
+from mycoder.command import HELP_HEADER, WAIT_FOR_TURN
 from mycoder.permission import Mode
 from mycoder.prompt import EXECUTE_DIRECTIVE
 from mycoder.providers.base import ChatMessage, TextDelta, ToolCall, UsageEvent
@@ -21,7 +19,7 @@ from tests.test_tui import SIZE, make_app, plain, submit, wait_for, wait_idle
 
 SUMMARY = [TextDelta("<analysis>x</analysis><summary>之前的工作</summary>"), UsageEvent(700, 60)]
 COMMAND_NAMES = ["/clear", "/compact", "/do", "/exit", "/help", "/memory", "/permission",
-                 "/plan", "/resume", "/review", "/session", "/status"]
+                 "/plan", "/resume", "/session", "/skills", "/status"]
 
 
 def long_history(n=4, size=20_000):
@@ -182,23 +180,6 @@ async def test_plan_and_do_unchanged(fake_protocol):
         assert fake_protocol.requests[-1][1][-1].content == "给项目加日志"
 
 
-async def test_review(fake_protocol, tmp_path):
-    from tests.test_tui_resume import make_app as persistent_app
-
-    fake_protocol.script[:] = [TextDelta("看起来不错")]
-    app = persistent_app(tmp_path)
-    async with app.run_test(size=SIZE) as pilot:
-        await pilot.pause()
-        await submit(pilot, "/review")
-        await wait_idle(pilot)
-        assert app.query(UserMessage).last().text == "/review"
-        sent = fake_protocol.requests[-1][1][-1].content
-        assert sent == REVIEW_DIRECTIVE and "审查" in sent
-        path = app.agent.runtime.session_dir / "conversation.jsonl"
-        rows = [json.loads(x) for x in path.read_text(encoding="utf-8").splitlines()]
-    assert rows[0]["role"] == "user" and "审查" in rows[0]["content"]
-
-
 async def test_clear_starts_a_new_session(fake_protocol, tmp_path):
     from mycoder.tui.resume import ResumeScreen
     from tests.test_tui_resume import make_app as persistent_app
@@ -271,7 +252,7 @@ async def test_busy_rules(fake_protocol):
         assert app.busy
         await submit(pilot, "/status")
         assert notices(app)[-1].startswith("模式")
-        for text in ("/clear", "/review", "/resume", "/compact", "/plan", "/do"):
+        for text in ("/clear", "/resume", "/compact", "/plan", "/do"):
             await submit(pilot, text)
             assert notices(app)[-1] == WAIT_FOR_TURN
             assert app.prompt.text == ""

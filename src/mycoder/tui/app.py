@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import logging
 import time
 from collections.abc import Callable, Sequence
@@ -16,7 +17,7 @@ from textual.widgets import Static
 
 from mycoder import __version__
 from mycoder.agent import Agent, Mode, Turn, UsageReport
-from mycoder.command import PLAN_NOTICE, Registry, build_registry, dispatch
+from mycoder.command import PLAN_NOTICE, Registry, build_registry, dispatch, sync_skill_commands
 from mycoder.config import AppConfig, ProviderConfig
 from mycoder.context.compact import Trigger
 from mycoder.context.session import SessionRuntime, sessions_root
@@ -24,7 +25,7 @@ from mycoder.conversation import Conversation
 from mycoder.memory import Level, MemoryManager
 from mycoder.permission import PermissionEngine
 from mycoder.prompt import build_system_prompt, gather_environment
-from mycoder.providers.base import ChatMessage, SystemPrompt
+from mycoder.providers.base import ChatMessage, Provider, SystemPrompt
 from mycoder.providers.registry import create_provider
 from mycoder.session import (
     ARCHIVE_NAME,
@@ -34,6 +35,7 @@ from mycoder.session import (
     list_sessions,
     load_session,
 )
+from mycoder.skills import INLINE_TRIGGER, Catalog, ExecMode, Skill, catalog_section
 from mycoder.tools import Tool, ToolContext, default_registry
 from mycoder.tui.complete import CompletionMenu
 from mycoder.tui.resume import ResumeScreen, render_history
@@ -56,6 +58,7 @@ BYPASS_WARNING = "：除黑名单和项目目录限制外，不再询问"
 NO_SESSIONS = "没有可恢复的历史会话"
 RESUMED = "已恢复会话 {id}，共 {n} 条消息"
 RESUME_FAILED = "恢复失败：{reason}"
+SKILL_GONE = "Skill {name} 已不存在"
 
 
 def mode_notice(mode: Mode) -> str:
@@ -89,6 +92,7 @@ class MyCoderApp(App[None]):
         persist_sessions: bool = False,
         commands: Registry | None = None,
         instruction_files: Sequence[Path] = (),
+        skills: Catalog | None = None,
     ) -> None:
         super().__init__()
         self.config = config
@@ -108,6 +112,7 @@ class MyCoderApp(App[None]):
         self.writer: SessionWriter | None = None
         self.commands = commands if commands is not None else build_registry()  # ch10
         self.instruction_files = tuple(instruction_files)  # shown by /memory
+        self.skill_catalog = skills  # ch11; its commands are already in ``commands``
 
     @property
     def busy(self) -> bool:
@@ -175,14 +180,20 @@ class MyCoderApp(App[None]):
         runtime = SessionRuntime(self.cwd)  # one per session (ch08 F1 / F9)
         log.info("session: %s (context window %d)", runtime.session_id, cfg.window)
         memory_text = self.memory.render_index() if self.memory is not None else ""
-        stable = build_system_prompt(instructions=self.instructions, memory=memory_text)
+        catalog = self.skill_catalog
+        skills_text = catalog_section(catalog.skills()) if catalog is not None else ""
+        stable = build_system_prompt(instructions=self.instructions, memory=memory_text,
+                                     skills=skills_text)
         self.agent = Agent(
             provider, registry, ToolContext(self.cwd),
             system=SystemPrompt(stable, env.render()),
             permissions=self.permissions, runtime=runtime,
             conversation=self._new_conversation(runtime, cfg.model),
             memory=self.memory, instructions=self.instructions,
+            catalog=catalog, skills_text=skills_text,
         )
+        if catalog is not None:  # hot updates check whitelists against these (ch11 F16)
+            catalog.set_known_tools(self.agent.registry.names())
         self.status.set_model(cfg.model)
         self.prompt.focus()
         log.info("provider active: %s (%s, %s)", cfg.name, cfg.protocol, cfg.model)
@@ -255,6 +266,7 @@ class MyCoderApp(App[None]):
     def on_prompt_input_submitted(self, message: PromptInput.Submitted) -> None:
         message.stop()
         text = message.text
+        self.refresh_skills()  # ch11 F20: pick up added / changed / removed Skill files
         if self.agent is None:
             self._give_back(text)
             return
@@ -271,6 +283,8 @@ class MyCoderApp(App[None]):
 
     def on_text_area_changed(self, event: PromptInput.Changed) -> None:
         if event.text_area is self.prompt:
+            if self.prompt.text == "/":  # the menu is about to open
+                self.refresh_skills()
             self.completion.sync(self.prompt.text)
 
     # ---- the command UI (mycoder.command.UI, ch10 F28) ----
@@ -343,6 +357,58 @@ class MyCoderApp(App[None]):
         self.status.reset_usage()
         log.info("session cleared, new session: %s", runtime.session_id)
         return runtime.session_id
+
+    # ---- Skills (ch11) ----
+
+    def run_skill(self, name: str, args: str) -> None:
+        """Inline: pin the SOP and send the trigger (F11). Fork: sub-conversation (F12)."""
+        agent, catalog = self.agent, self.skill_catalog
+        assert agent is not None and catalog is not None
+        skill, warning = catalog.fresh(name)  # F20: edits take effect right away
+        if warning:
+            self._notice(f"⚠ {warning}")
+        if skill is None:
+            self._notice(SKILL_GONE.format(name=name))
+            return
+        shown = f"/{name} {args}".strip()
+        log.info("skill command: %s (%s, %s)", name, skill.mode.value, skill.tier.value)
+        if skill.mode is ExecMode.FORK:
+            provider = self._provider_for(skill)
+            mode = self.mode
+            self._launch(shown, lambda: agent.start_fork(skill, args, mode, provider))
+            return
+        agent.activate_skill(skill, args)
+        self._start_turn(INLINE_TRIGGER.format(name=name), shown)
+
+    def _provider_for(self, skill: Skill) -> Provider | None:
+        """F13: ``model`` names a configured provider, or a model of the current one."""
+        if not skill.model or self.provider_config is None:
+            return None
+        cfg = next((p for p in self.config.providers if p.name == skill.model), None)
+        if cfg is None:
+            cfg = dataclasses.replace(self.provider_config, model=skill.model)
+        return create_provider(cfg, self._client)
+
+    def skills(self) -> list[Skill]:
+        return self.skill_catalog.skills() if self.skill_catalog is not None else []
+
+    def active_skills(self) -> list[str]:
+        return self.agent.runtime.active_skills.names() if self.agent is not None else []
+
+    def refresh_skills(self) -> None:
+        """Rescan the Skill directories when they changed (F20): the catalog in the system
+        prompt, the slash commands and a notice follow."""
+        catalog = self.skill_catalog
+        if catalog is None or not catalog.changed():
+            return
+        diff, warnings = catalog.reload()
+        warnings += sync_skill_commands(self.commands, catalog.skills())
+        if self.agent is not None:
+            self.agent.set_skill_catalog(catalog_section(catalog.skills()))
+        if diff:
+            self._notice(diff.describe())
+        for warning in warnings:
+            self._notice(f"⚠ {warning}")
 
     # ---- command handlers ----
 

@@ -1,4 +1,5 @@
-"""ch10: the 12 built-in commands and the dispatcher, on a UI fake (no Textual)."""
+"""ch10: the 12 built-in commands and the dispatcher, on a UI fake (no Textual);
+ch11: /skills and Skill commands."""
 
 import logging
 from pathlib import Path
@@ -10,21 +11,28 @@ from mycoder.command import (
     DO_NOTICE,
     HELP_HEADER,
     NO_MEMORY,
+    NO_SKILLS,
     NOT_WRITTEN,
     PLAN_NOTICE,
-    REVIEW_DIRECTIVE,
+    SKILLS_HEADER,
     WAIT_FOR_TURN,
     Command,
     CommandError,
     Kind,
     build_registry,
     dispatch,
+    sync_skill_commands,
 )
 from mycoder.permission import Mode
 from mycoder.prompt import EXECUTE_DIRECTIVE
+from mycoder.skills import ExecMode, Skill, Tier
 
 NAMES = ["clear", "compact", "do", "exit", "help", "memory", "permission", "plan", "resume",
-         "review", "session", "status"]
+         "session", "skills", "status"]
+
+
+def make_skill(name, description="说明", mode=ExecMode.INLINE, tier=Tier.BUILTIN):
+    return Skill(name, description, "body", Path(f"/s/{name}.md"), tier, mode=mode)
 
 
 class FakeUI:
@@ -39,6 +47,8 @@ class FakeUI:
         self.dir = tmp_path
         self.archive = tmp_path / "conversation.jsonl"
         self.sid = "20261125-100000-abcd"
+        self.skill_list: list[Skill] = []
+        self.active: list[str] = []
 
     def notice(self, text):
         self.notices.append(text)
@@ -94,6 +104,15 @@ class FakeUI:
         self.sid = "20261125-110000-beef"
         return self.sid
 
+    def run_skill(self, name, args):
+        self.calls.append(("run_skill", name, args))
+
+    def skills(self):
+        return self.skill_list
+
+    def active_skills(self):
+        return self.active
+
 
 @pytest.fixture
 def ui(tmp_path):
@@ -115,8 +134,9 @@ def test_twelve_builtins(reg):
     assert sorted(c.name for c in reg) == NAMES
     kinds = {c.name: c.kind for c in reg}
     assert {n for n, k in kinds.items() if k is Kind.LOCAL} == {
-        "help", "status", "memory", "permission", "session"}
-    assert {n for n, k in kinds.items() if k is Kind.PROMPT} == {"do", "review"}
+        "help", "status", "memory", "permission", "session", "skills"}
+    assert {n for n, k in kinds.items() if k is Kind.PROMPT} == {"do"}
+    assert not any(c.skill for c in reg)
     assert [c.name for c in reg if c.takes_args] == ["plan"]
     assert [c.name for c in reg if c.any_time] == ["exit"]
     assert {a: reg.lookup(a).name for a in ("h", "new", "quit")} == {
@@ -127,8 +147,7 @@ def test_help(reg, ui):
     out = run(reg, ui, "/help")
     lines = out.splitlines()
     assert lines[0] == HELP_HEADER and len(lines) == 13
-    assert [x.split()[0] for x in lines[1:]] == [f"/{n}" for n in NAMES[:7]] + [
-        "/plan", "/resume", "/review", "/session", "/status"]
+    assert [x.split()[0] for x in lines[1:]] == [f"/{n}" for n in NAMES]
     assert "/plan [任务]" in out
     assert run(reg, ui, "/h") == out and run(reg, ui, "/HELP") == out
     assert ui.calls == []
@@ -168,7 +187,7 @@ def test_session(reg, ui):
     assert not run(reg, ui, "/session").endswith(NOT_WRITTEN)
 
 
-def test_plan_do_review(reg, ui):
+def test_plan_and_do(reg, ui):
     run(reg, ui, "/plan")
     assert ui.calls == [("set_mode", Mode.PLAN, PLAN_NOTICE)]
     run(reg, ui, "/plan 写个函数")
@@ -177,9 +196,51 @@ def test_plan_do_review(reg, ui):
     run(reg, ui, "/do")
     assert ui.calls == [("set_mode", Mode.DEFAULT, DO_NOTICE),
                         ("send_prompt", "/do", EXECUTE_DIRECTIVE)]
+    assert reg.lookup("review") is None  # ch11: a built-in Skill now
+
+
+def test_skills_command(reg, ui):
+    assert run(reg, ui, "/skills") == NO_SKILLS
+    ui.skill_list = [make_skill("commit", "提交改动"),
+                     make_skill("review", "审查", ExecMode.FORK, Tier.PROJECT)]
+    ui.active = ["review"]
+    lines = run(reg, ui, "/skills").splitlines()
+    assert lines[0] == SKILLS_HEADER
+    assert lines[1].split() == ["commit", "inline", "内置", "提交改动"]
+    assert lines[1].startswith("  commit")
+    assert lines[2].split() == ["*", "review", "fork", "项目", "审查"]
+    assert lines[1].index("提交改动") == lines[2].index("审查")  # descriptions line up
+    assert ui.calls == []
+
+
+def test_skill_commands(reg, ui):
+    skills = [make_skill("commit", "提交改动"), make_skill("help", "冒名"),
+              make_skill("review", "审查", ExecMode.FORK)]
+    notices = sync_skill_commands(reg, skills)
+    assert len(notices) == 1 and "help" in notices[0] and "load_skill" in notices[0]
+    cmd = reg.lookup("commit")
+    assert cmd.skill and cmd.kind is Kind.PROMPT and cmd.description == "提交改动 [skill]"
+    assert cmd.usage == "/commit [参数]"
+    assert reg.lookup("help").skill is False
+    assert len(reg) == 14
+    run(reg, ui, "/commit 只提交文档")
     run(reg, ui, "/review")
-    assert ui.calls[-1] == ("send_prompt", "/review", REVIEW_DIRECTIVE)
-    assert "审查" in REVIEW_DIRECTIVE
+    assert ui.calls == [("run_skill", "commit", "只提交文档"), ("run_skill", "review", "")]
+    ui.busy = True
+    assert run(reg, ui, "/commit") == WAIT_FOR_TURN
+    # A hot update replaces the whole set.
+    assert sync_skill_commands(reg, [make_skill("test")]) == []
+    assert reg.lookup("commit") is None and reg.lookup("review") is None
+    assert reg.lookup("test").skill and len(reg) == 13
+    assert [c.name for c in reg.complete("te")] == ["test"]
+
+
+def test_unregister(reg):
+    reg.unregister("clear")
+    assert reg.lookup("clear") is None and reg.lookup("new") is None and len(reg) == 11
+    reg.unregister("quit")  # an alias is not a command name
+    assert reg.lookup("exit") is not None
+    reg.unregister("nope")
 
 
 def test_ui_commands(reg, ui):
@@ -203,7 +264,7 @@ def test_dispatch_messages(reg, ui):
 def test_busy_rules(reg, ui):
     ui.busy = True
     assert run(reg, ui, "/status").splitlines()[0].startswith("模式")
-    for text in ("/clear", "/review", "/resume", "/compact", "/plan", "/do", "/new"):
+    for text in ("/clear", "/resume", "/compact", "/plan", "/do", "/new"):
         assert run(reg, ui, text) == WAIT_FOR_TURN
     assert ui.calls == []
     run(reg, ui, "/exit")

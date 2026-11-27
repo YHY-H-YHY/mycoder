@@ -72,6 +72,6 @@ def optional_modules(custom: str = "", skills: str = "", memory: str = "") -> li
     """Slots for later chapters; empty content is skipped by the assembler."""
     return [
         Module("自定义指令", 80, custom),
-        Module("已激活 Skill", 90, skills),
+        Module("可用 Skill", 90, skills),  # ch11 F7: names and descriptions only
         Module("长期记忆", 100, memory),
     ]

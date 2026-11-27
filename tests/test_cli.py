@@ -102,8 +102,49 @@ def test_startup_loads_instructions_memory_and_cleans(env):
     assert "回复简洁" in app.memory.render_index()
     assert app._persist is True
     assert [p.name for p in sessions.iterdir()] == ["1717000000-abc12345"]
-    assert len(app.commands) == 12  # ch10: the registry built at startup
+    # ch10: 12 built-ins; ch11: plus the three built-in Skills
+    assert len(app.commands) == 15
+    assert sorted(c.name for c in app.commands if c.skill) == ["commit", "review", "test"]
+    assert app.skill_catalog.names() == ["commit", "review", "test"]
     assert app.instruction_files == (cwd / "MYCODER.md",)
+
+
+def write_skill(path, text):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+
+
+def test_skill_warnings_become_notices(env):
+    import mycoder.cli
+
+    home, cwd, _ = env
+    write_user(home, GOOD.format(name="user"))
+    skills = cwd / ".mycoder" / "skills"
+    write_skill(skills / "broken.md", "---\nname: broken\n")
+    write_skill(skills / "help.md", "---\nname: help\ndescription: 冒名\n---\nx")
+    write_skill(home / "skills" / "mine.md", "---\nname: mine\ndescription: 我的\n---\nx")
+    assert cli.run([]) == 0
+    [app] = mycoder.cli._last_apps
+    notices = app._notices
+    assert any("broken.md" in n and n.startswith("⚠") for n in notices)
+    assert any("与内置命令 /help 同名" in n for n in notices)
+    assert app.commands.lookup("help").skill is False
+    assert app.commands.lookup("mine").skill
+    assert "help" in app.skill_catalog.names()  # still loadable by the model
+
+
+def test_unknown_whitelist_tool_stops_startup(env, capsys):
+    import mycoder.cli
+
+    home, cwd, _ = env
+    write_user(home, GOOD.format(name="user"))
+    path = cwd / ".mycoder" / "skills" / "typo.md"
+    write_skill(path, "---\nname: typo\ndescription: d\ntools: [read_flie]\n---\nx")
+    assert cli.run([]) == 1
+    err = capsys.readouterr().err
+    assert "Skill 校验失败" in err and "typo" in err and "read_flie" in err
+    assert str(path) in err and "read_file" in err
+    assert mycoder.cli._last_apps == []  # the TUI never started
 
 
 def test_command_conflict_stops_startup(env, monkeypatch, capsys):
@@ -126,10 +167,13 @@ def test_command_conflict_stops_startup(env, monkeypatch, capsys):
 
 
 class _NoMcp:
+    def __init__(self, tools=()):
+        self.tools = list(tools)
+
     async def start(self, cfg):
         from types import SimpleNamespace
 
-        return SimpleNamespace(warnings=[], tools=[], notices=lambda: [])
+        return SimpleNamespace(warnings=[], tools=self.tools, notices=lambda: [])
 
     async def close(self):
         pass
@@ -170,6 +214,37 @@ async def test_run_app_cleans_in_background_and_waits_for_memory(tmp_path, monke
     assert events == [("app ran", False), ("waited", cli.MEMORY_EXIT_WAIT)]
     assert done.is_set()  # awaited before returning
     assert "正在保存记忆" in capsys.readouterr().err
+
+
+async def test_mcp_tools_count_as_known(tmp_path):
+    from types import SimpleNamespace
+
+    from mycoder.command import build_registry
+    from mycoder.mcp import McpConfig
+    from mycoder.skills import Catalog, SkillRoots
+
+    write_skill(tmp_path / "p" / "web.md",
+                "---\nname: web\ndescription: d\ntools: [mcp__web__fetch, load_skill]\n---\nx")
+    catalog = Catalog(SkillRoots(tmp_path / "p", tmp_path / "u", tmp_path / "b"))
+    catalog.load()
+    made = []
+
+    class App:
+        def __init__(self, config, **kw):
+            made.append(kw)
+
+        async def run_async(self):
+            pass
+
+    commands = build_registry()
+    tool = SimpleNamespace(name="mcp__web__fetch")
+    assert await cli.run_app("CFG", McpConfig(), app_factory=App, manager=_NoMcp([tool]),
+                             commands=commands, skills=catalog,
+                             skill_warnings=["坏文件"]) == 0
+    assert made[0]["skills"] is catalog and commands.lookup("web").skill
+    assert made[0]["notices"] == ["⚠ 坏文件"]
+    assert await cli.run_app("CFG", McpConfig(), app_factory=App, manager=_NoMcp(),
+                             commands=build_registry(), skills=catalog) == 1
 
 
 def test_logging_redacts(env):
