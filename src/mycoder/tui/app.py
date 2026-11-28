@@ -38,6 +38,7 @@ from mycoder.session import (
     load_session,
 )
 from mycoder.skills import INLINE_TRIGGER, Catalog, ExecMode, Skill, catalog_section
+from mycoder.subagent import INHERIT, AgentCatalog
 from mycoder.tools import Tool, ToolContext, default_registry
 from mycoder.tui.complete import CompletionMenu
 from mycoder.tui.resume import ResumeScreen, render_history
@@ -61,6 +62,7 @@ NO_SESSIONS = "没有可恢复的历史会话"
 RESUMED = "已恢复会话 {id}，共 {n} 条消息"
 RESUME_FAILED = "恢复失败：{reason}"
 SKILL_GONE = "Skill {name} 已不存在"
+MOVED_TO_BACKGROUND = "已把 {n} 个前台子 Agent 转入后台，完成后会通知主 Agent"
 
 
 def mode_notice(mode: Mode) -> str:
@@ -96,6 +98,7 @@ class MyCoderApp(App[None]):
         instruction_files: Sequence[Path] = (),
         skills: Catalog | None = None,
         hooks: HookEngine | None = None,
+        agents: AgentCatalog | None = None,
     ) -> None:
         super().__init__()
         self.config = config
@@ -117,6 +120,10 @@ class MyCoderApp(App[None]):
         self.instruction_files = tuple(instruction_files)  # shown by /memory
         self.skill_catalog = skills  # ch11; its commands are already in ``commands``
         self.hooks = hooks  # ch12: lifecycle hooks (None or empty: nothing changes)
+        # ch13: Agent roles; None = no sub-agent tools (the pre-ch13 tool set).
+        self.agent_catalog = agents
+        self.tasks: Any = None  # mycoder.task.TaskManager, created with the agent
+        self._closing = False
 
     @property
     def busy(self) -> bool:
@@ -181,6 +188,8 @@ class MyCoderApp(App[None]):
                 registry.register(tool)
             except ValueError:
                 log.warning("tool %s already registered, skipped", tool.name)
+        if self.agent_catalog is not None:  # before the Agent: load_skill stays last
+            self._register_subagent_tools(registry)
         runtime = SessionRuntime(self.cwd)  # one per session (ch08 F1 / F9)
         log.info("session: %s (context window %d)", runtime.session_id, cfg.window)
         memory_text = self.memory.render_index() if self.memory is not None else ""
@@ -215,7 +224,61 @@ class MyCoderApp(App[None]):
         return Conversation(history, on_commit=self.writer.append,
                             on_replace=self.writer.compacted)
 
+    # ---- sub-agents (ch13) ----
+
+    def _register_subagent_tools(self, registry: Any) -> None:
+        from mycoder.agent.agent_tool import AgentTool
+        from mycoder.task import TaskManager, task_tools
+
+        assert self.agent_catalog is not None
+        self.tasks = TaskManager(on_done=self._on_task_done,
+                                 on_approval=self._on_task_approval)
+        registry.register(AgentTool(self.agent_catalog, self.tasks,
+                                    background_enabled=self.config.subagent_background,
+                                    resolve_provider=self._provider_for_model))
+        for tool in task_tools(self.tasks):
+            registry.register(tool)
+
+    def _on_task_done(self, task: Any) -> None:
+        """F18: the notification goes to the next request; the user gets a notice."""
+        from mycoder.task import build_task_notification, done_notice
+
+        if self._closing or self.agent is None:
+            return
+        self.agent.runtime.notifications.append(build_task_notification(task))
+        self._notice(done_notice(task))
+
+    def _on_task_approval(self, request: Any, task: Any) -> None:
+        """F13: a background sub-agent needs a decision: a prompt of its own in the chat."""
+        if self._closing:
+            if not request.future.done():
+                from mycoder.permission import Choice
+
+                request.future.set_result(Choice.DENY)
+            return
+        follow = self._at_bottom()
+        prompt = ApprovalPrompt(request)
+        self.chat.mount(prompt)
+        prompt.focus()
+        if follow:
+            self.call_after_refresh(self.chat.scroll_end, animate=False)
+
+    def move_foreground_to_background(self) -> int:
+        """Esc while foreground sub-agents run (F16-3): detach them all."""
+        agent = self.agent
+        if agent is None or not agent.foreground or not self.config.subagent_background:
+            return 0
+        foreground = list(agent.foreground)
+        for fg in foreground:
+            fg.detach.set()
+        self._notice(MOVED_TO_BACKGROUND.format(n=len(foreground)))
+        log.info("esc: %d foreground sub-agent(s) moved to background", len(foreground))
+        return len(foreground)
+
     async def on_unmount(self) -> None:
+        self._closing = True
+        if self.tasks is not None:
+            await self.tasks.shutdown()
         if self.writer is not None:
             self.writer.close()
         if self._client is not None and hasattr(self._client, "aclose"):
@@ -270,7 +333,10 @@ class MyCoderApp(App[None]):
         self.prompt.focus()
 
     def action_cancel_turn(self) -> None:
-        """Esc: cancel the running turn; nothing when idle."""
+        """Esc: move foreground sub-agents to the background (ch13 F16-3); otherwise
+        cancel the running turn; nothing when idle."""
+        if self.move_foreground_to_background():
+            return
         if self.turn is not None:
             self.turn.cancel()
 
@@ -399,11 +465,16 @@ class MyCoderApp(App[None]):
 
     def _provider_for(self, skill: Skill) -> Provider | None:
         """F13: ``model`` names a configured provider, or a model of the current one."""
-        if not skill.model or self.provider_config is None:
+        return self._provider_for_model(skill.model or "")
+
+    def _provider_for_model(self, model: str) -> Provider | None:
+        """A configured provider's name, or a model of the current provider; None (keep
+        the current provider) for an empty value or ``inherit`` (ch11 F13 / ch13 F4)."""
+        if not model or model == INHERIT or self.provider_config is None:
             return None
-        cfg = next((p for p in self.config.providers if p.name == skill.model), None)
+        cfg = next((p for p in self.config.providers if p.name == model), None)
         if cfg is None:
-            cfg = dataclasses.replace(self.provider_config, model=skill.model)
+            cfg = dataclasses.replace(self.provider_config, model=model)
         return create_provider(cfg, self._client)
 
     def skills(self) -> list[Skill]:

@@ -73,6 +73,9 @@ class ProviderConfig:
 @dataclass(frozen=True)
 class AppConfig:
     providers: list[ProviderConfig]
+    # ch13 F32: YAML key enable_subagent_background. False: every sub-agent runs in the
+    # foreground and the fork path is refused.
+    subagent_background: bool = True
 
     def secrets(self) -> list[str]:
         return [p.api_key for p in self.providers if p.api_key]
@@ -146,4 +149,9 @@ def load_config(path: Path, known_protocols: Collection[str]) -> AppConfig:
             thinking=thinking,
             context_window=window,
         ))
-    return AppConfig(providers=providers)
+    background = raw.get("enable_subagent_background", True)
+    if background is None:
+        background = True
+    if not isinstance(background, bool):
+        raise ConfigError("enable_subagent_background 必须是 true 或 false")
+    return AppConfig(providers=providers, subagent_background=background)

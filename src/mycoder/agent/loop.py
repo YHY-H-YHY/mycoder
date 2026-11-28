@@ -17,6 +17,7 @@ import secrets
 import time
 from collections.abc import AsyncIterator, Callable, Sequence
 from pathlib import Path
+from typing import Any
 
 from mycoder.agent import collector
 from mycoder.agent.collector import Reply
@@ -37,6 +38,12 @@ from mycoder.agent.events import (
     UsageReport,
 )
 from mycoder.agent.executor import execute_batched
+from mycoder.agent.subagent import (
+    GUARD_BLOCKED,
+    MaxTurnsReached,
+    SubAgentFailed,
+    child_registry,
+)
 from mycoder.context.compact import CompactError, Trigger, assemble, split_history, summarize
 from mycoder.context.limits import RECENT_FILES_MAX
 from mycoder.context.offload import OffloadOutcome, offload_results
@@ -46,7 +53,7 @@ from mycoder.context.tokens import request_chars
 from mycoder.conversation import Conversation
 from mycoder.hook import TOOL_RESULT_MAX, DispatchResult, Event, HookEngine
 from mycoder.memory import MemoryManager, has_memory_signal
-from mycoder.permission import Choice, Decision, Mode, PermissionEngine, Verdict
+from mycoder.permission import Choice, Decision, Mode, PermissionEngine, Source, Verdict
 from mycoder.prompt import build_system_prompt, plan_reminder, system_reminder
 from mycoder.providers.base import ChatMessage, Provider, SystemPrompt, ToolCall, ToolSpec
 from mycoder.providers.errors import ContextTooLongError, InternalError, ProviderError
@@ -65,6 +72,7 @@ from mycoder.skills import (
     render_body,
 )
 from mycoder.tools.base import ToolContext, ToolResult
+from mycoder.tools.filter import AGENT_TOOL, apply_agent_tool_filter
 from mycoder.tools.registry import PreparedCall, ToolRegistry
 
 log = logging.getLogger("mycoder.agent")
@@ -90,6 +98,7 @@ MEMORY_EVERY_TURNS = 5  # ch09 F30: a memory update after every 5th completed tu
 MEMORY_BUFFER_TURNS = 5  # ...looking at (at most) the turns since the last update
 SKILL_BLOCKED = "当前激活的 Skill 未开放工具 {name}，本次调用未执行。可用工具：{tools}"
 NOTIFY_DETAIL_MAX = 200  # characters of an error summary in a Notification payload
+SUBAGENT_LABEL = "[来自 SubAgent {label}] "  # prefix of a sub-agent's approval (ch13 F12)
 # Why a fork Skill left no result (ch11 F12).
 FORK_REASONS = {
     StopReason.COMPLETED: "子对话没有输出",
@@ -154,7 +163,10 @@ class Agent:
                  memory: MemoryManager | None = None, instructions: str = "",
                  catalog: Catalog | None = None, skills_text: str = "",
                  hooks: HookEngine | None = None,
-                 clock: Callable[[], float] = time.monotonic) -> None:
+                 clock: Callable[[], float] = time.monotonic,
+                 max_turns: int = 0, label: str = "", is_fork: bool = False,
+                 dont_ask: bool = False,
+                 tool_guard: frozenset[str] | None = None) -> None:
         self.provider = provider
         self.registry = registry
         self.ctx = ctx
@@ -176,6 +188,87 @@ class Agent:
         self.hooks = hooks if hooks else None
         self._mode = Mode.DEFAULT  # the mode of the running turn, for hook payloads
         self._session_tasks: list[asyncio.Task[None]] = []  # SessionStart / Resume dispatches
+        # ch13: sub-agent settings. ``label`` is non-empty for every sub-agent.
+        self.max_turns = max_turns  # 0 = MAX_ITERATIONS
+        self.label = label
+        self.is_fork = is_fork
+        self.dont_ask = dont_ask  # permissionMode: dontAsk (F12-2)
+        self.tool_guard = tool_guard  # tools a fork child may run (F26); None = any
+        self.foreground: set[Any] = set()  # foreground sub-agents of the running turn
+        self._inflight: list[ChatMessage] = []  # this turn's uncommitted messages
+
+    @property
+    def is_subagent(self) -> bool:
+        return bool(self.label)
+
+    @property
+    def turn_mode(self) -> Mode:
+        """The mode of the running (or last) turn."""
+        return self._mode
+
+    def fork_prefix(self) -> list[ChatMessage]:
+        """Everything the next request of this turn would start with (ch13 F22)."""
+        return [*self.conversation.history, *self._inflight]
+
+    def build_child(self, *, registry: ToolRegistry, system: SystemPrompt,
+                    history: Sequence[ChatMessage] = (), provider: Provider | None = None,
+                    label: str, kind: str = "agent", max_turns: int = 0,
+                    dont_ask: bool = False, is_fork: bool = False,
+                    tool_guard: frozenset[str] | None = None) -> Agent:
+        """A sub-agent sharing this agent's infrastructure (provider, permission engine,
+        hooks, Skill catalog, tools) with its own conversation and runtime (ch13 F10).
+        Used by the Agent tool and by fork Skills (F31)."""
+        runtime = SessionRuntime(
+            self.runtime.root, f"{self.runtime.session_id}/{kind}-{secrets.token_hex(2)}")
+        runtime.hooks = self.runtime.hooks.child()  # same only_once record (ch12)
+        return Agent(
+            provider or self.provider, registry, self.ctx, system=system,
+            permissions=self.permissions, conversation=Conversation(history),
+            runtime=runtime, memory=None, instructions=self.instructions,
+            catalog=self.catalog, skills_text=self.skills_text, hooks=self.hooks,
+            clock=self._clock, max_turns=max_turns, label=label, is_fork=is_fork,
+            dont_ask=dont_ask, tool_guard=tool_guard)
+
+    async def run_to_completion(self, task: str, mode: Mode = Mode.DEFAULT,
+                                emit: Callable[[AgentEvent], None] | None = None) -> str:
+        """Run ``task`` until the model stops calling tools and return its last reply
+        (ch13 F8). Raises MaxTurnsReached, SubAgentFailed or CancelledError. Without
+        ``emit`` nobody can answer an approval, so every approval is denied."""
+        ended: list[TurnEnded] = []
+        failures: list[str] = []
+
+        def sink(event: AgentEvent) -> None:
+            if isinstance(event, TurnEnded):
+                ended.append(event)
+                return
+            if isinstance(event, TurnFailed):
+                failures.append(f"{event.error.title}：{event.error.detail}")
+            if emit is not None:
+                emit(event)
+            elif isinstance(event, ApprovalRequested) and not event.future.done():
+                event.future.set_result(Choice.DENY)
+
+        await self._run(task, mode, sink, fire_stop=False)
+        reason = ended[-1].reason if ended else StopReason.ERROR
+        text = self._last_reply()
+        if reason is StopReason.COMPLETED:
+            return text
+        if reason is StopReason.CANCELLED:
+            raise asyncio.CancelledError
+        if reason is StopReason.MAX_ITERATIONS:
+            raise MaxTurnsReached(self.max_turns or MAX_ITERATIONS, text)
+        if reason is StopReason.UNKNOWN_TOOLS:
+            raise SubAgentFailed("连续请求了不存在的工具")
+        raise SubAgentFailed(failures[-1] if failures else "请求出错")
+
+    def _last_reply(self) -> str:
+        notes = set(HISTORY_NOTES.values())
+        for m in reversed(self.history):
+            if m.role == "user":
+                break
+            if m.role == "assistant" and m.content.strip() and m.content not in notes:
+                return m.content.strip()
+        return ""
 
     # ---- hooks (ch12) ----
 
@@ -232,6 +325,8 @@ class Agent:
         prompts = self.runtime.hooks.take_prompts()
         if prompts:
             parts.append(system_reminder("\n\n".join(prompts)))
+        notes, self.runtime.notifications = self.runtime.notifications, []
+        parts.extend(notes)  # ch13 F18: finished background tasks
         return "\n\n".join(parts)
 
     async def _hook_gate(self, prepared: list[PreparedCall]) -> list[PreparedCall]:
@@ -313,22 +408,13 @@ class Agent:
         self._mode = mode
         try:
             await self._wait_session_tasks()
-            registry = ToolRegistry()
-            for name in self.registry.names():
-                tool = self.registry.get(name)
-                if tool is not None and name not in SYSTEM_TOOLS \
-                        and (skill.tools is None or name in skill.tools):
-                    registry.register(tool)
-            runtime = SessionRuntime(
-                self.runtime.root, f"{self.runtime.session_id}/fork-{secrets.token_hex(2)}")
-            runtime.hooks = self.runtime.hooks.child()  # same only_once record (ch12)
-            child = Agent(
-                provider or self.provider, registry, self.ctx, system=self.system,
-                permissions=self.permissions,
-                conversation=Conversation(fork_history(self.history, skill.context)),
-                runtime=runtime, memory=None, instructions=self.instructions,
-                catalog=self.catalog, skills_text=self.skills_text, hooks=self.hooks,
-                clock=self._clock)
+            # ch13 F31: the same filter and constructor as the Agent tool.
+            names = apply_agent_tool_filter(self.registry.names(), allowed=skill.tools)
+            child = self.build_child(
+                registry=child_registry(self.registry, names), system=self.system,
+                history=fork_history(self.history, skill.context), provider=provider,
+                label=f"skill:{skill.name}", kind="fork")
+            registry = child.registry
             log.info("skill fork %s: context=%s tools=%d model=%s", skill.name,
                      skill.context.value, len(registry.names()), child.provider.config.model)
             ended: list[TurnEnded] = []
@@ -424,6 +510,8 @@ class Agent:
         iterations = 0
         running: tuple[list[PreparedCall], list[ToolResult | None]] | None = None  # tools in flight
         turn_msgs: list[ChatMessage] = []  # everything this turn committed (for memory)
+        limit = self.max_turns or MAX_ITERATIONS
+        tool_ctx = dataclasses.replace(self.ctx, agent=self, emit=emit)  # ch13: the caller
 
         def commit(messages: list[ChatMessage]) -> None:
             self.conversation.commit(messages)
@@ -445,7 +533,7 @@ class Agent:
                     emit(PromptBlocked(checked.message))
                     emit(TurnEnded(StopReason.BLOCKED, self._clock() - t0))
                     return
-            for n in range(1, MAX_ITERATIONS + 1):
+            for n in range(1, limit + 1):
                 iterations = n
                 emit(IterationStarted(n))
                 # Every iteration: a Skill activated mid-turn narrows the next request (F15).
@@ -490,10 +578,14 @@ class Agent:
                                      tool_result=result.content[:TOOL_RESULT_MAX],
                                      is_error=result.is_error)
 
-                await execute_batched(
-                    prepared, self.registry, self.ctx, emit, results, asks=asks,
-                    approve=approve,
-                    after=post if self._has_hook(Event.POST_TOOL_USE) else None)
+                self._inflight = pending  # a fork started by these tools sees them (F22)
+                try:
+                    await execute_batched(
+                        prepared, self.registry, tool_ctx, emit, results, asks=asks,
+                        approve=approve,
+                        after=post if self._has_hook(Event.POST_TOOL_USE) else None)
+                finally:
+                    self._inflight = []
                 # Layer 1 (ch08 F4): oversized results leave the context before the commit.
                 outcome = await asyncio.to_thread(
                     offload_results, _tool_messages(prepared, results),
@@ -695,6 +787,14 @@ class Agent:
             # The model may still name a write tool it saw earlier; never run it.
             blocked = ToolResult.error(PLAN_BLOCKED.format(name=call.name))
             return dataclasses.replace(prepared, error=blocked)
+        guard = self.tool_guard
+        if guard is not None and prepared.error is None and tool is not None \
+                and call.name not in guard and call.name not in SYSTEM_TOOLS \
+                and call.name != AGENT_TOOL:  # the Agent tool refuses nesting itself
+            # ch13 F26: a fork child sees the parent's tools but may not run all of them.
+            names = "、".join(sorted(guard | SYSTEM_TOOLS))
+            blocked = ToolResult.error(GUARD_BLOCKED.format(name=call.name, tools=names))
+            return dataclasses.replace(prepared, error=blocked)
         allowed = self.allowed_tools()
         if allowed is not None and prepared.error is None and tool is not None \
                 and call.name not in allowed and call.name not in SYSTEM_TOOLS:
@@ -719,6 +819,9 @@ class Agent:
                 checked = self.permissions.check(p.call.name, p.args, p.tool.read_only, mode)
                 if checked.decision is Decision.DENY:
                     p = dataclasses.replace(p, error=ToolResult.error(checked.reason))
+                elif checked.decision is Decision.ASK and self.dont_ask \
+                        and checked.source is Source.MODE:
+                    log.info("permission %s -> allow (dontAsk)", p.call.name)  # ch13 F12-2
                 elif checked.decision is Decision.ASK:
                     verdict = checked
             gated.append(p)
@@ -730,7 +833,10 @@ class Agent:
         """Layer 5: ask the user and wait. A turn cancel cancels the wait."""
         future: asyncio.Future[Choice] = asyncio.get_running_loop().create_future()
         self._hook_later(Event.NOTIFICATION, kind="approval", detail=p.call.name)
-        emit(ApprovalRequested(p.call.id, p.display_name, _detail(p), verdict.reason,
+        name = p.display_name
+        if self.label:  # ch13 F12-3: say which sub-agent is asking
+            name = SUBAGENT_LABEL.format(label=self.label) + name
+        emit(ApprovalRequested(p.call.id, name, _detail(p), verdict.reason,
                                verdict.choices, future))
         choice = await future
         log.info("approval %s -> %s", p.call.name, choice.name.lower())

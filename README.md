@@ -1,6 +1,6 @@
 # mycoder
 
-运行在终端里的全屏 AI 编程助手（ch11 版本，0.11.0）。
+运行在终端里的全屏 AI 编程助手（ch13 版本，0.13.0）。
 
 - 基于 [Textual](https://textual.textualize.io/) 的全屏界面：YHY 青色横幅、可滚动对话区、圆角输入框、状态栏
 - 支持 **deepseek** 和 **openai** 两种协议，流式输出（自己解析 SSE）
@@ -13,6 +13,8 @@
 - 权限系统：危险命令黑名单、项目目录沙箱、allow / ask / deny 规则、四档模式（Shift+Tab 切换）、执行前确认
 - MCP 客户端：按配置连接外部 MCP server（stdio / HTTP），它们的工具和内置工具一样使用，并走同一套权限
 - Skill：把常用的一套提示词写成 Markdown 文件，`/名字` 一键运行，或由模型按需加载；内置 commit、review、test
+- Hook：在会话、轮次、工具调用等固定时刻自动执行 shell / prompt / http 动作
+- SubAgent：模型用 `Agent` 工具把子任务交给独立的子 Agent（内置 general-purpose、Explore、Plan，也可自定义角色），或 fork 出继承上下文的后台分身；后台任务完成后自动通知
 
 ## 安装
 
@@ -186,6 +188,35 @@ hooks:
   - `subagent`：占位，目前只记一条日志。
 - **拦截**：`PreToolUse` 被拦时工具不执行，`[hook 名字] 原因` 作为工具结果交给模型，让它换个做法；`UserPromptSubmit` 被拦时消息不会发出，对话区显示原因，原文退回输入框。第一条拦截生效后，同一事件后面的规则不再执行。
 - **失败不影响主流程**：超时、命令出错、HTTP 失败都只写日志（`mycoder.log`，不含 payload 内容），Agent 照常继续。按 Esc 取消一轮时，正在执行的 Hook 会被一并终止。退出时最多等 5 秒让后台 Hook 收尾。
+
+## SubAgent
+
+主 Agent 可以调用 `Agent` 工具，把一个子任务交给子 Agent 独立完成，只把最终结果带回主对话，避免探索过程撑满主上下文。
+
+- **两种路径**（同一个工具，按 `subagent_type` 区分）：
+  - 写了 `subagent_type`：按角色定义启动，从**空对话**开始，只带角色的系统提示和你给的任务；
+  - 不写：**Fork**，继承主 Agent 当前的完整对话、系统提示和工具列表（首个请求命中前缀缓存），总是在后台运行。
+- **内置角色**：`general-purpose`（全部工具）、`Explore`（只读探索，不能写文件）、`Plan`（只读规划，计划模式）。
+- **自定义角色**：Markdown + YAML frontmatter，放在项目 `.mycoder/agents/` 或用户 `~/.mycoder/agents/`；同名时 项目 > 用户 > 内置（名字不区分大小写）。写错的文件被跳过，启动时提示。
+
+  ```markdown
+  ---
+  name: reviewer                 # 必填：字母开头，字母数字 - _，最长 32
+  description: 只读审查改动      # 必填：主 Agent 据此选角色
+  tools: [read_file, grep, glob] # 可选：白名单，不写 = 不限制
+  disallowedTools: [bash]        # 可选：黑名单
+  model: inherit                 # 可选：inherit（默认）/ 供应商名 / 当前供应商下的模型名
+  maxTurns: 20                   # 可选：最多几轮请求，默认 50
+  permissionMode: plan           # 可选：default / acceptEdits / plan / bypassPermissions / dontAsk
+  background: false              # 可选：true 时总在后台运行
+  ---
+  你是代码审查者……（系统提示正文）
+  ```
+- **运行方式**：子 Agent 非交互地一直跑，直到模型不再调用工具，返回最后一条回复。它和主 Agent 共享供应商、权限规则（本会话已批准的规则对子 Agent 同样生效）、Hook；对话、Skill 激活、token 计数各自独立。
+- **权限**：子 Agent 没写 `permissionMode` 时沿用主 Agent 的模式；主 Agent 在计划模式时子 Agent 一律计划模式。仍需确认的操作会弹到主界面，标题带 `[来自 SubAgent 名字]`。`dontAsk` 表示按模式本该询问的操作直接放行（黑名单、沙箱、deny 规则仍然有效）。
+- **工具过滤**：子 Agent 永远拿不到 `Agent` 和任务工具（不能嵌套）；后台子 Agent 只保留基础工具（读写改、glob、grep、bash、load_skill）和 MCP 工具；再按角色的黑白名单过滤。
+- **后台任务**：三种方式进入后台——模型传 `run_in_background: true`（或角色 `background: true`）、前台运行超过 120 秒（等待你审批的时间不计）、你按 **Esc** 把正在前台运行的子 Agent 转入后台（没有前台子 Agent 时 Esc 仍是取消）。任务结束时对话区出现 `⚑ 后台任务 … 已完成`，结果以 `<task-notification>` 附在下一次请求里（只发一次，不进历史）。主 Agent 可用 `TaskList` / `TaskGet` / `TaskStop` 查看和停止任务，用 `SendMessage` 给跑完的有名字的任务续派工作。退出 mycoder 时仍在运行的后台任务会被取消。
+- **关闭后台**：配置文件里写 `enable_subagent_background: false`，所有子 Agent 都在前台同步运行，Fork 不可用。
 
 ## 工具
 

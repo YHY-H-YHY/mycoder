@@ -54,6 +54,7 @@ def run(argv: list[str] | None = None) -> int:
     from mycoder.mcp import load_mcp_config
     from mycoder.memory import MemoryManager
     from mycoder.skills import Catalog, SkillRoots
+    from mycoder.subagent import AgentCatalog, AgentRoots
 
     try:  # ch10 F2: a clashing command name stops the start, before the TUI
         commands = build_registry()
@@ -71,6 +72,9 @@ def run(argv: list[str] | None = None) -> int:
     memory = MemoryManager(paths.project_memory_dir(cwd), paths.user_memory_dir())
     # ch12 F23: hooks.yaml, project then user; a broken rule is skipped with a warning.
     hooks, hook_warnings = load_hooks(cwd, home)
+    # ch13 F5/F6: Agent roles, project > user > builtin; a broken file is skipped.
+    agents = AgentCatalog(AgentRoots.default(cwd))
+    agent_warnings = agents.load()
     mcp_config = load_mcp_config(cwd)
     if mcp_config.servers:
         print(f"正在连接 {len(mcp_config.servers)} 个 MCP server…", file=sys.stderr, flush=True)
@@ -78,7 +82,8 @@ def run(argv: list[str] | None = None) -> int:
                                memory=memory, commands=commands,
                                instruction_files=instruction_files, skills=skills,
                                skill_warnings=skill_warnings, hooks=hooks,
-                               hook_warnings=hook_warnings))
+                               hook_warnings=hook_warnings, agents=agents,
+                               agent_warnings=agent_warnings))
 
 
 async def run_app(config: Any, mcp_config: Any, *, app_factory: Callable[..., Any] | None = None,
@@ -86,7 +91,8 @@ async def run_app(config: Any, mcp_config: Any, *, app_factory: Callable[..., An
                   memory: Any = None, commands: Any = None,
                   instruction_files: Sequence[Path] = (), skills: Any = None,
                   skill_warnings: Sequence[str] = (), hooks: Any = None,
-                  hook_warnings: Sequence[str] = ()) -> int:
+                  hook_warnings: Sequence[str] = (), agents: Any = None,
+                  agent_warnings: Sequence[str] = ()) -> int:
     """Connect the MCP servers, run the TUI and close the connections, all in one event
     loop: the SDK's streams belong to the loop that created them (ch07 F9 / F11).
     With ``root`` the session archive is on and expired sessions are cleaned up in the
@@ -113,7 +119,7 @@ async def run_app(config: Any, mcp_config: Any, *, app_factory: Callable[..., An
         notices = list(startup.notices())
         extra: dict[str, Any] = {}
         if skills is not None:
-            if not _check_skills(skills, startup.tools):
+            if not _check_skills(skills, startup.tools, subagents=agents is not None):
                 return 1
             notices += [f"⚠ {w}" for w in skill_warnings]
             if commands is not None:
@@ -127,6 +133,11 @@ async def run_app(config: Any, mcp_config: Any, *, app_factory: Callable[..., An
         if hooks is not None:
             notices += _hook_notices(hooks, root)
             extra["hooks"] = hooks
+        for warning in agent_warnings:  # ch13 F6
+            print(f"⚠ {warning}", file=sys.stderr, flush=True)
+        notices += [f"⚠ {w}" for w in agent_warnings]
+        if agents is not None:
+            extra["agents"] = agents
         app = app_factory(config, extra_tools=startup.tools, notices=notices,
                           instructions=instructions, memory=memory,
                           persist_sessions=root is not None, commands=commands,
@@ -161,14 +172,17 @@ def _hook_notices(hooks: Any, root: Path | None) -> list[str]:
     return [f"⚠ {PROJECT_HOOKS.format(n=len(project), path=project[0].source)}"]
 
 
-def _check_skills(skills: Any, mcp_tools: Sequence[Any]) -> bool:
+SUBAGENT_TOOLS = ("Agent", "TaskList", "TaskGet", "TaskStop", "SendMessage")  # ch13
+
+
+def _check_skills(skills: Any, mcp_tools: Sequence[Any], subagents: bool = False) -> bool:
     """ch11 F16: every whitelist entry must name a core tool, a connected MCP tool or
     load_skill. Prints the problems and returns False otherwise."""
     from mycoder.skills import LOAD_SKILL
     from mycoder.tools import default_registry
 
     skills.set_known_tools([*default_registry().names(), *(t.name for t in mcp_tools),
-                            LOAD_SKILL])
+                            LOAD_SKILL, *(SUBAGENT_TOOLS if subagents else ())])
     errors = skills.tool_errors()
     for error in errors:
         print(f"Skill 校验失败：{error}", file=sys.stderr)

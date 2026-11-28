@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, ClassVar
 
@@ -29,6 +29,10 @@ class ToolResult:
 @dataclass(frozen=True)
 class ToolContext:
     cwd: Path  # base for relative paths; tools never use the process working directory
+    # ch13: the agent running this call and its event sink. Set by the agent loop for every
+    # batch; the Agent tool uses them to find its parent (and refuse nesting).
+    agent: Any = field(default=None, compare=False, repr=False)
+    emit: Any = field(default=None, compare=False, repr=False)
 
     def resolve(self, raw: str) -> Path:
         path = Path(raw).expanduser()

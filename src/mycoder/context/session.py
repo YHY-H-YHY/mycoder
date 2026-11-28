@@ -52,6 +52,8 @@ class SessionRuntime:
         self.active_skills = ActiveSkills()
         # ch12 F25 / F19: the only_once record and the hook prompt queue, per session.
         self.hooks = HookState()
+        # ch13 F18: <task-notification> blocks waiting for the next request's reminder.
+        self.notifications: list[str] = []
         self._recent: dict[Path, int] = {}
         self._tick = 0
 

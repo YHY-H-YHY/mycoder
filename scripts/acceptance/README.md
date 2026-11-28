@@ -25,6 +25,7 @@ set PYTHONIOENCODING=utf-8
 | `ch10/` | `e2e.py`：斜杠命令场景 E1–E8（纯本地命令、补全菜单、`/plan` `/do`、`/review`、回复中的命令、`/clear` 后 `/resume`、未知命令与多余参数、命令名冲突阻止真实 cli 启动） |
 | `ch11/` | `e2e.py`：Skill 场景 E1–E8（目录与 `/skills`、模型主动 `load_skill`、`/commit` inline 真实提交、`/review` fork full、`/test` fork recent、热更新增删改、`/clear` 清空激活、白名单未知工具阻止真实 cli 启动）+ 日志脱敏检查 |
 | `ch12/` | `e2e.py`：Hook 场景 E1–E8（PreToolUse shell 拦截 write_file 及退出码 0 放行、SessionStart prompt 只进第一次请求、PostToolUse async shell 不阻塞、UserPromptSubmit 拦截后原文退回、Stop / PreToolUse http 走本地服务、坏配置在 `cli.run` 中只警告不中止、`/hooks` 两个来源、`/clear` 后 only_once 重置）+ 日志脱敏检查 |
+| `ch13/` | `e2e.py`：SubAgent 场景 E1–E6（Explore 子 Agent 只读调查、`run_in_background` 与 `<task-notification>`、Fork 前缀一致与缓存命中、dontAsk 角色与 `[来自 SubAgent …]` 审批、TaskList / TaskGet / SendMessage 续派、日志检查） |
 
 断网跑全量测试：
 
