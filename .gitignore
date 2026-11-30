@@ -14,3 +14,7 @@ mycoder.yaml
 
 # per-session offloaded tool results (ch08)
 .mycoder/sessions/
+
+# git Worktrees and the current Worktree session (ch14)
+.mycoder/worktrees/
+.mycoder/worktree_session.json

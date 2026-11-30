@@ -19,7 +19,8 @@ from tests.test_tui import SIZE, make_app, plain, submit, wait_for, wait_idle
 
 SUMMARY = [TextDelta("<analysis>x</analysis><summary>之前的工作</summary>"), UsageEvent(700, 60)]
 COMMAND_NAMES = ["/clear", "/compact", "/do", "/exit", "/help", "/hooks", "/memory",
-                 "/permission", "/plan", "/resume", "/session", "/skills", "/status"]
+                 "/permission", "/plan", "/resume", "/session", "/skills", "/status",
+                 "/worktree"]
 
 
 def long_history(n=4, size=20_000):

@@ -6,7 +6,7 @@ from tests.conftest import HANG
 from tests.test_tui import SIZE, make_app, plain, submit, wait_idle
 
 ALL = ["clear", "compact", "do", "exit", "help", "hooks", "memory", "permission", "plan",
-       "resume", "session", "skills", "status"]
+       "resume", "session", "skills", "status", "worktree"]
 
 
 async def type_text(pilot, text: str) -> None:
@@ -51,7 +51,7 @@ async def test_slash_shows_menu_and_scrolls(fake_protocol):
         assert shown(app) == ALL[1:MAX_ROWS + 1]
         for _ in range(20):
             await pilot.press("down")
-        assert menu.selected.name == "status" and shown(app)[-1] == "status"
+        assert menu.selected.name == "worktree" and shown(app)[-1] == "worktree"
         for _ in range(20):
             await pilot.press("up")
         assert menu.selected.name == "clear" and shown(app)[0] == "clear"

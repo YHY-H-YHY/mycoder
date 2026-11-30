@@ -1,11 +1,12 @@
-"""The 13 built-in commands (ch10 F10-F21; ch11 F18/F19: /review became a built-in Skill,
-/skills lists the Skills; ch12 F31: /hooks lists the hooks)."""
+"""The 14 built-in commands (ch10 F10-F21; ch11 F18/F19: /review became a built-in Skill,
+/skills lists the Skills; ch12 F31: /hooks lists the hooks; ch14 F24: /worktree)."""
 
 from __future__ import annotations
 
 from mycoder.command.model import Command, Handler, Kind, display_width, pad, two_columns
 from mycoder.command.registry import Registry
 from mycoder.command.ui import UI
+from mycoder.command.worktree import worktree_command
 from mycoder.hook import Event
 from mycoder.permission import Mode
 from mycoder.prompt import EXECUTE_DIRECTIVE
@@ -142,6 +143,8 @@ def register_builtins(registry: Registry) -> None:
                 _clear, aliases=("new",)),
         Command("skills", "列出可用的 Skill（* 表示已激活）", Kind.LOCAL, _skills),
         Command("hooks", "列出已加载的 Hook（按事件分组）及其配置文件", Kind.LOCAL, _hooks),
+        Command("worktree", "管理 git Worktree：创建、列出、进入、退出、删除", Kind.UI,
+                worktree_command, arg_hint="<create|list|enter|exit|remove> [参数]"),
         Command("exit", "退出 mycoder（也可以在空闲时按 Ctrl+C）", Kind.UI, _exit,
                 aliases=("quit",), any_time=True),
     ):

@@ -26,6 +26,7 @@ set PYTHONIOENCODING=utf-8
 | `ch11/` | `e2e.py`：Skill 场景 E1–E8（目录与 `/skills`、模型主动 `load_skill`、`/commit` inline 真实提交、`/review` fork full、`/test` fork recent、热更新增删改、`/clear` 清空激活、白名单未知工具阻止真实 cli 启动）+ 日志脱敏检查 |
 | `ch12/` | `e2e.py`：Hook 场景 E1–E8（PreToolUse shell 拦截 write_file 及退出码 0 放行、SessionStart prompt 只进第一次请求、PostToolUse async shell 不阻塞、UserPromptSubmit 拦截后原文退回、Stop / PreToolUse http 走本地服务、坏配置在 `cli.run` 中只警告不中止、`/hooks` 两个来源、`/clear` 后 only_once 重置）+ 日志脱敏检查 |
 | `ch13/` | `e2e.py`：SubAgent 场景 E1–E6（Explore 子 Agent 只读调查、`run_in_background` 与 `<task-notification>`、Fork 前缀一致与缓存命中、dontAsk 角色与 `[来自 SubAgent …]` 审批、TaskList / TaskGet / SendMessage 续派、日志检查） |
+| `ch14/` | `e2e.py`：Worktree 隔离场景 E1–E6（在临时 git 仓库中：`isolation: worktree` 角色改文件后主目录不变、Worktree 保留并注明；只读任务后 Worktree 自动删除；`/worktree create / list / remove`；`exit --remove` 变更保护与 `--discard`；主 Agent `enter` 后相对路径落在 Worktree、`exit` 后恢复；非法名字被拒）+ 日志检查 |
 
 断网跑全量测试：
 

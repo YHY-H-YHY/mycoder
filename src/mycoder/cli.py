@@ -75,6 +75,8 @@ def run(argv: list[str] | None = None) -> int:
     # ch13 F5/F6: Agent roles, project > user > builtin; a broken file is skipped.
     agents = AgentCatalog(AgentRoots.default(cwd))
     agent_warnings = agents.load()
+    # ch14 F3/F34: Worktrees at a git repository root only; anywhere else, silently off.
+    worktrees, worktree_warnings = load_worktrees(cwd)
     mcp_config = load_mcp_config(cwd)
     if mcp_config.servers:
         print(f"正在连接 {len(mcp_config.servers)} 个 MCP server…", file=sys.stderr, flush=True)
@@ -83,7 +85,27 @@ def run(argv: list[str] | None = None) -> int:
                                instruction_files=instruction_files, skills=skills,
                                skill_warnings=skill_warnings, hooks=hooks,
                                hook_warnings=hook_warnings, agents=agents,
-                               agent_warnings=agent_warnings))
+                               agent_warnings=agent_warnings, worktrees=worktrees,
+                               worktree_warnings=worktree_warnings))
+
+
+GITIGNORE_HINT = ("建议在 .gitignore 中加入 .mycoder/worktrees/ 和 "
+                  ".mycoder/worktree_session.json，避免 Worktree 被提交")
+
+
+def load_worktrees(cwd: Path) -> tuple[Any, list[str]]:
+    """(WorktreeManager or None, warnings)."""
+    from mycoder.worktree import WorktreeError, WorktreeManager
+
+    try:
+        manager = WorktreeManager(cwd)
+    except WorktreeError as e:
+        log.info("worktrees off: %s", e)
+        return None, []
+    warnings = list(manager.warnings)
+    if not manager.is_ignored_by_git():
+        warnings.append(GITIGNORE_HINT)
+    return manager, warnings
 
 
 async def run_app(config: Any, mcp_config: Any, *, app_factory: Callable[..., Any] | None = None,
@@ -92,7 +114,8 @@ async def run_app(config: Any, mcp_config: Any, *, app_factory: Callable[..., An
                   instruction_files: Sequence[Path] = (), skills: Any = None,
                   skill_warnings: Sequence[str] = (), hooks: Any = None,
                   hook_warnings: Sequence[str] = (), agents: Any = None,
-                  agent_warnings: Sequence[str] = ()) -> int:
+                  agent_warnings: Sequence[str] = (), worktrees: Any = None,
+                  worktree_warnings: Sequence[str] = ()) -> int:
     """Connect the MCP servers, run the TUI and close the connections, all in one event
     loop: the SDK's streams belong to the loop that created them (ch07 F9 / F11).
     With ``root`` the session archive is on and expired sessions are cleaned up in the
@@ -138,6 +161,9 @@ async def run_app(config: Any, mcp_config: Any, *, app_factory: Callable[..., An
         notices += [f"⚠ {w}" for w in agent_warnings]
         if agents is not None:
             extra["agents"] = agents
+        notices += [f"⚠ {w}" for w in worktree_warnings]  # ch14 F31/F34
+        if worktrees is not None:
+            extra["worktrees"] = worktrees
         app = app_factory(config, extra_tools=startup.tools, notices=notices,
                           instructions=instructions, memory=memory,
                           persist_sessions=root is not None, commands=commands,

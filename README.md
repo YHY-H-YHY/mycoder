@@ -94,6 +94,7 @@ mycoder
 | `/clear` | `/new` | 结束当前会话、开新会话（对话区与 token 清零，旧会话可用 `/resume` 找回） | 不可用 |
 | `/skills` | | 列出可用的 Skill（名字、模式、来源、说明，`*` 表示已激活） | 可用 |
 | `/hooks` | | 按事件分组列出已加载的 Hook（名字、事件、动作类型、`[once]`/`[async]`）及来源文件 | 可用 |
+| `/worktree` | | 管理 git Worktree：`create <名字>`、`list`、`enter <名字>`、`exit [--remove] [--discard]`、`remove <名字> [--discard]`（见下文「Worktree 隔离」） | 不可用 |
 | `/exit` | `/quit` | 退出（回复进行中会先取消） | 可用 |
 
 回复进行中输入「不可用」的命令会提示「请等待当前任务完成」。未知命令提示「输入 /help 查看可用命令」；不接受参数的命令带了参数会提示「/命令 不接受参数」。
@@ -217,6 +218,18 @@ hooks:
 - **工具过滤**：子 Agent 永远拿不到 `Agent` 和任务工具（不能嵌套）；后台子 Agent 只保留基础工具（读写改、glob、grep、bash、load_skill）和 MCP 工具；再按角色的黑白名单过滤。
 - **后台任务**：三种方式进入后台——模型传 `run_in_background: true`（或角色 `background: true`）、前台运行超过 120 秒（等待你审批的时间不计）、你按 **Esc** 把正在前台运行的子 Agent 转入后台（没有前台子 Agent 时 Esc 仍是取消）。任务结束时对话区出现 `⚑ 后台任务 … 已完成`，结果以 `<task-notification>` 附在下一次请求里（只发一次，不进历史）。主 Agent 可用 `TaskList` / `TaskGet` / `TaskStop` 查看和停止任务，用 `SendMessage` 给跑完的有名字的任务续派工作。退出 mycoder 时仍在运行的后台任务会被取消。
 - **关闭后台**：配置文件里写 `enable_subagent_background: false`，所有子 Agent 都在前台同步运行，Fork 不可用。
+
+## Worktree 隔离
+
+在 git 仓库根目录启动 mycoder 时，可以用 git Worktree 给子 Agent 或你自己开一份独立的工作目录：同一个仓库、各自的分支，互不干扰。Worktree 放在 `.mycoder/worktrees/<名字>`，分支名为 `worktree-<名字>`（名字里的 `/` 换成 `+`）。不在仓库根目录时这一功能静默关闭。
+
+- **隔离子 Agent**：在角色定义里加 `isolation: worktree`。每次调用都会基于当前 HEAD 新建一个 `agent-a<7 位十六进制>` Worktree，子 Agent 的工作目录和沙箱都收窄到这份副本，任务开头会附上 `<worktree-context>` 说明父目录与工作目录。子 Agent 结束时（完成、出错、达到轮次上限或被取消）：没有任何修改就自动删除；有未提交的修改或新的 commit 就保留，结果末尾注明 `[Worktree 保留在 <路径>，分支 <分支>]`。后台运行、Esc 转后台、SendMessage 续派都适用（续派时若已删除会用同一名字重建）。合并交给你用 git 决定。
+- **`/worktree` 命令**：`create` 新建手动 Worktree（不会被自动清理）；`list` 列出全部（`*` 当前所在、`[手动]`）；`enter` 让主 Agent 切进去——之后所有工具的相对路径、沙箱、系统提示里的环境信息、MYCODER.md 与笔记都按该目录取，进程工作目录不变；`exit` 回到项目目录（系统提示与切换前逐字相同，提示词缓存不受影响），加 `--remove` 同时删除；`remove` 删除指定 Worktree。删除前会检查未提交修改和新 commit，有就拒绝，确认放弃时加 `--discard`。
+- **会话恢复**：当前所在的 Worktree 记录在 `.mycoder/worktree_session.json`，下次启动自动回到那里；记录指向的目录已不存在或文件损坏时清空并提示。
+- **创建后初始化**：复制 `mycoder.yaml`、`.mycoder/settings.local.yaml`；主仓库配置了 `core.hooksPath` 或有 `.husky/` 时，让 Worktree 使用同一份 hooks（只写 Worktree 自己的配置）；把 `node_modules`、`.venv`、`vendor` 链接过去而不是重新安装（Windows 无符号链接权限时改用 junction，删除 Worktree 前先拆链接，不会删到原目录）；`.worktreeinclude` 里列出的 glob（如 `*.env`）会把被 git 忽略、但运行需要的文件复制过去。
+- **过期清理**：启动时和之后每小时，删除超过 24 小时、没有修改、也没有只存在于自己分支上的 commit 的 `agent-a*` Worktree；手动创建的和当前所在的从不自动删除。
+- **搜索**：在项目目录里用 Glob / Grep 时自动跳过 `.mycoder/worktrees/`。
+- 建议在 `.gitignore` 加入 `.mycoder/worktrees/` 和 `.mycoder/worktree_session.json`，缺少时启动会提示。
 
 ## 工具
 

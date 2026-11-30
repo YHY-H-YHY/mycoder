@@ -274,7 +274,9 @@ async def test_timeout_moves_to_background(tmp_path):
 async def test_approval_time_not_counted(tmp_path):
     def child(req):
         if req.tool_results == 0:
-            return [calls_event(("b1", "bash", '{"command": "echo wait"}'))]
+            # write_file asks too and, unlike PowerShell, starts in no time
+            return [calls_event(("b1", "write_file",
+                                 '{"path": "wait.txt", "content": "x"}'))]
         return [TextDelta("finished in foreground")]
 
     agent, _, manager = make_main(tmp_path, route(

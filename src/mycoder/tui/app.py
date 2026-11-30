@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import asyncio
 import dataclasses
 import logging
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Coroutine, Sequence
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -22,6 +24,7 @@ from mycoder.command import PLAN_NOTICE, Registry, build_registry, dispatch, syn
 from mycoder.config import AppConfig, ProviderConfig
 from mycoder.context.compact import Trigger
 from mycoder.context.session import SessionRuntime, sessions_root
+from mycoder.context.workspace import Workspace, WorkspaceCache
 from mycoder.conversation import Conversation
 from mycoder.hook import EXIT_WAIT, Event, HookEngine, HookRule
 from mycoder.memory import Level, MemoryManager
@@ -63,6 +66,8 @@ RESUMED = "已恢复会话 {id}，共 {n} 条消息"
 RESUME_FAILED = "恢复失败：{reason}"
 SKILL_GONE = "Skill {name} 已不存在"
 MOVED_TO_BACKGROUND = "已把 {n} 个前台子 Agent 转入后台，完成后会通知主 Agent"
+WORKTREE_RESTORED = ("已恢复上次的 Worktree 会话 {name}，工作目录：{path}"
+                     "（/worktree exit 回到项目目录）")
 
 
 def mode_notice(mode: Mode) -> str:
@@ -99,6 +104,7 @@ class MyCoderApp(App[None]):
         skills: Catalog | None = None,
         hooks: HookEngine | None = None,
         agents: AgentCatalog | None = None,
+        worktrees: Any = None,
     ) -> None:
         super().__init__()
         self.config = config
@@ -124,6 +130,12 @@ class MyCoderApp(App[None]):
         self.agent_catalog = agents
         self.tasks: Any = None  # mycoder.task.TaskManager, created with the agent
         self._closing = False
+        # ch14: Worktrees (None outside a git repository root) and per-directory context.
+        self.worktree_manager = worktrees
+        self._worktree_control: Any = None
+        self.workspaces: WorkspaceCache | None = None
+        self.workspace_dir = self.cwd  # where the main agent works now
+        self._sweep: asyncio.Task[None] | None = None
 
     @property
     def busy(self) -> bool:
@@ -182,6 +194,10 @@ class MyCoderApp(App[None]):
         # it and the whole history after it keep hitting the prompt cache (ch05 F2).
         env = gather_environment(self.cwd, __version__, cfg.model)
         log.info("environment gathered: git=%s", env.git is not None)
+        self.workspaces = WorkspaceCache(version=__version__, model=lambda: cfg.model,
+                                         memory=self.memory is not None)
+        self.workspaces.put(Workspace(self.cwd, env.render(), self.instructions,
+                                      self.instruction_files, self.memory))
         registry = default_registry()
         for tool in self._extra_tools:
             try:
@@ -208,6 +224,7 @@ class MyCoderApp(App[None]):
         if catalog is not None:  # hot updates check whitelists against these (ch11 F16)
             catalog.set_known_tools(self.agent.registry.names())
         self.agent.session_event(Event.SESSION_START, self.mode)  # ch12 F9
+        self._start_worktrees()
         self.status.set_model(cfg.model)
         self.prompt.focus()
         log.info("provider active: %s (%s, %s)", cfg.name, cfg.protocol, cfg.model)
@@ -235,7 +252,9 @@ class MyCoderApp(App[None]):
                                  on_approval=self._on_task_approval)
         registry.register(AgentTool(self.agent_catalog, self.tasks,
                                     background_enabled=self.config.subagent_background,
-                                    resolve_provider=self._provider_for_model))
+                                    resolve_provider=self._provider_for_model,
+                                    worktrees=self.worktree_manager,
+                                    environment_for=self._environment_for))
         for tool in task_tools(self.tasks):
             registry.register(tool)
 
@@ -275,8 +294,68 @@ class MyCoderApp(App[None]):
         log.info("esc: %d foreground sub-agent(s) moved to background", len(foreground))
         return len(foreground)
 
+    # ---- Worktrees (ch14) ----
+
+    SWEEP_INTERVAL = 3600.0  # F32: at start-up, then every hour...
+    SWEEP_AGE = timedelta(hours=24)  # ...removing sub-agent Worktrees older than this
+
+    def _environment_for(self, path: Path) -> str:
+        assert self.workspaces is not None
+        return self.workspaces.get(path).environment
+
+    def _start_worktrees(self) -> None:
+        manager = self.worktree_manager
+        if manager is None:
+            return
+        session = manager.current_session
+        if session is not None:  # F30: back where the last run left off
+            self.use_workspace(Path(session.worktree_path))
+            self._notice(WORKTREE_RESTORED.format(name=session.worktree_name,
+                                                  path=session.worktree_path))
+        if self._sweep is None:
+            self._sweep = asyncio.create_task(self._sweep_loop())
+
+    async def _sweep_loop(self) -> None:
+        manager = self.worktree_manager
+        while True:
+            try:
+                await manager.sweep_stale(datetime.now() - self.SWEEP_AGE)
+            except Exception as e:  # never let the sweep take the app down
+                log.warning("worktree sweep failed: %s", type(e).__name__)
+            await asyncio.sleep(self.SWEEP_INTERVAL)
+
+    def use_workspace(self, path: Path) -> None:
+        """Point the main agent at ``path`` (F15/F20): tools, sandbox and the system
+        prompt all follow; the context comes from the per-directory cache."""
+        agent, cache = self.agent, self.workspaces
+        if agent is None or cache is None:
+            return
+        ws = cache.get(path)
+        home = ws.cwd == cache.get(self.cwd).cwd
+        permissions = self.permissions if home else self.permissions.scoped(ws.cwd)
+        agent.switch_workspace(ws.cwd, permissions, ws.environment, ws.instructions,
+                               ws.memory)
+        self.workspace_dir = self.cwd if home else ws.cwd
+        self.memory = ws.memory
+        self.instruction_files = ws.instruction_files
+        log.info("main agent workspace: %s", "project" if home else "worktree")
+
+    def worktrees(self) -> Any:
+        if self.worktree_manager is None:
+            return None
+        if self._worktree_control is None:
+            from mycoder.tui.worktree_control import AppWorktreeControl
+
+            self._worktree_control = AppWorktreeControl(self.worktree_manager, self)
+        return self._worktree_control
+
+    def run_async(self, coro: Coroutine[Any, Any, None]) -> None:
+        self.run_worker(coro, group="worktree", exit_on_error=False)
+
     async def on_unmount(self) -> None:
         self._closing = True
+        if self._sweep is not None:
+            self._sweep.cancel()
         if self.tasks is not None:
             await self.tasks.shutdown()
         if self.writer is not None:
@@ -392,7 +471,7 @@ class MyCoderApp(App[None]):
         return self.provider_config.model if self.provider_config is not None else ""
 
     def work_dir(self) -> Path:
-        return self.cwd
+        return self.workspace_dir
 
     def tool_count(self) -> int:
         return len(self.agent.registry.names()) if self.agent is not None else 0

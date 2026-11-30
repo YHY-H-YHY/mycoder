@@ -166,7 +166,8 @@ class Agent:
                  clock: Callable[[], float] = time.monotonic,
                  max_turns: int = 0, label: str = "", is_fork: bool = False,
                  dont_ask: bool = False,
-                 tool_guard: frozenset[str] | None = None) -> None:
+                 tool_guard: frozenset[str] | None = None,
+                 isolation: Any = None) -> None:
         self.provider = provider
         self.registry = registry
         self.ctx = ctx
@@ -196,6 +197,8 @@ class Agent:
         self.tool_guard = tool_guard  # tools a fork child may run (F26); None = any
         self.foreground: set[Any] = set()  # foreground sub-agents of the running turn
         self._inflight: list[ChatMessage] = []  # this turn's uncommitted messages
+        # ch14: the Worktree lease of an isolated sub-agent (agent.worktree_run).
+        self.isolation = isolation
 
     @property
     def is_subagent(self) -> bool:
@@ -214,26 +217,65 @@ class Agent:
                     history: Sequence[ChatMessage] = (), provider: Provider | None = None,
                     label: str, kind: str = "agent", max_turns: int = 0,
                     dont_ask: bool = False, is_fork: bool = False,
-                    tool_guard: frozenset[str] | None = None) -> Agent:
+                    tool_guard: frozenset[str] | None = None, cwd: Path | None = None,
+                    permissions: PermissionEngine | None = None,
+                    isolation: Any = None) -> Agent:
         """A sub-agent sharing this agent's infrastructure (provider, permission engine,
         hooks, Skill catalog, tools) with its own conversation and runtime (ch13 F10).
-        Used by the Agent tool and by fork Skills (F31)."""
+        Used by the Agent tool and by fork Skills (F31). ch14: an isolated child gets its
+        own ``cwd``, a scoped permission view and the Worktree ``isolation`` lease."""
         runtime = SessionRuntime(
             self.runtime.root, f"{self.runtime.session_id}/{kind}-{secrets.token_hex(2)}")
         runtime.hooks = self.runtime.hooks.child()  # same only_once record (ch12)
+        ctx = self.ctx if cwd is None else dataclasses.replace(self.ctx, cwd=cwd)
         return Agent(
-            provider or self.provider, registry, self.ctx, system=system,
-            permissions=self.permissions, conversation=Conversation(history),
+            provider or self.provider, registry, ctx, system=system,
+            permissions=permissions or self.permissions, conversation=Conversation(history),
             runtime=runtime, memory=None, instructions=self.instructions,
             catalog=self.catalog, skills_text=self.skills_text, hooks=self.hooks,
             clock=self._clock, max_turns=max_turns, label=label, is_fork=is_fork,
-            dont_ask=dont_ask, tool_guard=tool_guard)
+            dont_ask=dont_ask, tool_guard=tool_guard, isolation=isolation)
+
+    def switch_workspace(self, cwd: Path, permissions: PermissionEngine, environment: str,
+                         instructions: str, memory: MemoryManager | None) -> None:
+        """Move the main agent to another directory (ch14 F15/F20): tools run there, the
+        sandbox is ``permissions``' root, and the system prompt is rebuilt from that
+        directory's (cached) context. Nothing is cleared, so switching back is exact."""
+        self.ctx = dataclasses.replace(self.ctx, cwd=cwd)
+        self.permissions = permissions
+        self.instructions = instructions
+        self.memory = memory
+        self.system = dataclasses.replace(self.system, environment=environment)
+        self._rebuild_stable()
+        log.info("workspace switched")
 
     async def run_to_completion(self, task: str, mode: Mode = Mode.DEFAULT,
                                 emit: Callable[[AgentEvent], None] | None = None) -> str:
         """Run ``task`` until the model stops calling tools and return its last reply
         (ch13 F8). Raises MaxTurnsReached, SubAgentFailed or CancelledError. Without
-        ``emit`` nobody can answer an approval, so every approval is denied."""
+        ``emit`` nobody can answer an approval, so every approval is denied.
+
+        ch14: with a Worktree lease the Worktree is (re)created first and cleaned up at
+        the end however the run ends; a kept Worktree is noted in the result."""
+        lease = self.isolation
+        if lease is None:
+            return await self._complete(task, mode, emit)
+        await lease.ensure()
+        try:
+            text = await self._complete(task, mode, emit)
+        except MaxTurnsReached as e:
+            e.text += await lease.release()
+            raise
+        except SubAgentFailed as e:
+            raise SubAgentFailed(str(e) + await lease.release()) from None
+        except BaseException:
+            with contextlib.suppress(Exception):
+                await asyncio.shield(lease.release())
+            raise
+        return text + await lease.release()
+
+    async def _complete(self, task: str, mode: Mode,
+                        emit: Callable[[AgentEvent], None] | None) -> str:
         ended: list[TurnEnded] = []
         failures: list[str] = []
 
@@ -816,7 +858,8 @@ class Agent:
         for p in prepared:
             verdict: Verdict | None = None
             if p.error is None and p.tool is not None:
-                checked = self.permissions.check(p.call.name, p.args, p.tool.read_only, mode)
+                checked = self.permissions.check(p.call.name, p.args, p.tool.read_only, mode,
+                                                 cwd=self.ctx.cwd)
                 if checked.decision is Decision.DENY:
                     p = dataclasses.replace(p, error=ToolResult.error(checked.reason))
                 elif checked.decision is Decision.ASK and self.dont_ask \
@@ -842,7 +885,7 @@ class Agent:
         log.info("approval %s -> %s", p.call.name, choice.name.lower())
         if choice in (Choice.ALLOW_SESSION, Choice.ALLOW_ALWAYS):
             try:
-                self.permissions.remember(p.call.name, p.args, choice)
+                self.permissions.remember(p.call.name, p.args, choice, cwd=self.ctx.cwd)
             except OSError as e:
                 log.warning("could not save permanent rule: %s", type(e).__name__)
         return choice

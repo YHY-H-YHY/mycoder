@@ -77,10 +77,13 @@ def display_path(path: Path, cwd: Path) -> str:
 
 def walk_files(root: Path, skip_dirs: frozenset[str]):
     """Yield (path, '/'-separated path relative to root) for files under root, pruning
-    ``skip_dirs`` in place so they are never descended into."""
+    ``skip_dirs`` in place so they are never descended into. ``.mycoder/worktrees`` (other
+    copies of the project, ch14 F21) is always skipped."""
     for dirpath, dirnames, filenames in os.walk(root):
-        dirnames[:] = sorted(d for d in dirnames if d not in skip_dirs)
         base = Path(dirpath)
+        in_mycoder = base.name == ".mycoder"
+        dirnames[:] = sorted(d for d in dirnames if d not in skip_dirs
+                             and not (in_mycoder and d == "worktrees"))
         rel_dir = base.relative_to(root).as_posix()
         for name in sorted(filenames):
             yield base / name, name if rel_dir == "." else f"{rel_dir}/{name}"

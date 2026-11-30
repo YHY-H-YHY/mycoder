@@ -6,6 +6,7 @@ Layer 5 (asking the user) lives in the agent; the engine only remembers the answ
 
 from __future__ import annotations
 
+import copy
 import logging
 import os
 from collections.abc import Mapping
@@ -87,6 +88,7 @@ class PermissionEngine:
         self.start_mode = next(
             (m for m in (by_layer.get("local"), by_layer.get("project"), by_layer.get("user"))
              if m is not None), Mode.DEFAULT)
+        self._local_path = paths.local_settings_path(self.root)
 
     @classmethod
     def load(cls, root: Path, *, home: Path | None = None) -> PermissionEngine:
@@ -110,11 +112,20 @@ class PermissionEngine:
 
     @property
     def local_path(self) -> Path:
-        return paths.local_settings_path(self.root)
+        return self._local_path
+
+    def scoped(self, root: Path) -> PermissionEngine:
+        """A view whose sandbox is ``root`` (a Worktree, ch14 F19). The rule set, the layers
+        and the start mode are shared; "always allow" still writes to the main project."""
+        view = copy.copy(self)
+        view.sandbox = Sandbox(root)
+        view.root = view.sandbox.root
+        return view
 
     # ---- target extraction ----
 
-    def _target(self, tool_name: str, args: Mapping[str, Any]) -> tuple[Target, str | None]:
+    def _target(self, tool_name: str, args: Mapping[str, Any],
+                cwd: Path | None = None) -> tuple[Target, str | None]:
         if tool_name in EXEC_TOOLS:
             command = args.get("command")
             command = command if isinstance(command, str) else ""
@@ -127,7 +138,7 @@ class PermissionEngine:
             if not isinstance(raw, str) or not raw.strip():
                 return Target("none"), BAD_PATH
             try:
-                real = self.sandbox.resolve(raw, self.root)
+                real = self.sandbox.resolve(raw, cwd if cwd is not None else self.root)
             except (OSError, ValueError):
                 return Target("none"), BAD_PATH
             return Target("path", path=real, rel=self.sandbox.relative(real), raw=raw), None
@@ -138,15 +149,16 @@ class PermissionEngine:
     # ---- layers 1-4 ----
 
     def check(self, tool_name: str, args: Mapping[str, Any], read_only: bool,
-              mode: Mode) -> Verdict:
-        verdict = self._check(tool_name, args, read_only, mode)
+              mode: Mode, *, cwd: Path | None = None) -> Verdict:
+        """``cwd``: the directory the tool will run in (relative paths); default the root."""
+        verdict = self._check(tool_name, args, read_only, mode, cwd)
         log.info("permission %s -> %s (%s)", tool_name, verdict.decision.value,
                  verdict.source.name.lower())
         return verdict
 
     def _check(self, tool_name: str, args: Mapping[str, Any], read_only: bool,
-               mode: Mode) -> Verdict:
-        target, error = self._target(tool_name, args)
+               mode: Mode, cwd: Path | None = None) -> Verdict:
+        target, error = self._target(tool_name, args, cwd)
 
         # 1. Blacklist (bash only, every mode).
         if target.kind == "command":
@@ -189,12 +201,13 @@ class PermissionEngine:
 
     # ---- remembering approvals ----
 
-    def rules_for(self, tool_name: str, args: Mapping[str, Any]) -> list[str]:
+    def rules_for(self, tool_name: str, args: Mapping[str, Any], *,
+                  cwd: Path | None = None) -> list[str]:
         """Exact allow rules that would let this very call through next time."""
         name = rule_name(tool_name)
         if name is None:
             return []
-        target, error = self._target(tool_name, args)
+        target, error = self._target(tool_name, args, cwd)
         if error is not None:
             return []
         if target.kind == "command":
@@ -205,12 +218,13 @@ class PermissionEngine:
             return [target.name]
         return []
 
-    def remember(self, tool_name: str, args: Mapping[str, Any], choice: Choice) -> None:
+    def remember(self, tool_name: str, args: Mapping[str, Any], choice: Choice, *,
+                 cwd: Path | None = None) -> None:
         """Remember an approval. ALLOW_ALWAYS also writes to the local settings file and may
         raise OSError; the rules are in the session set either way."""
         if choice not in (Choice.ALLOW_SESSION, Choice.ALLOW_ALWAYS):
             return
-        texts = self.rules_for(tool_name, args)
+        texts = self.rules_for(tool_name, args, cwd=cwd)
         for text in texts:
             rule = parse_rule(text, Effect.ALLOW, "session")
             if rule is not None:

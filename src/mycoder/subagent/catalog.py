@@ -106,4 +106,6 @@ class AgentCatalog:
 
     def describe(self) -> str:
         """One line per role, for the Agent tool description (F3)."""
-        return "\n".join(f"- {d.name}：{d.description}" for d in self._defs.values())
+        return "\n".join(
+            f"- {d.name}：{d.description}" + ("（Worktree 隔离）" if d.isolation else "")
+            for d in self._defs.values())

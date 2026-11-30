@@ -3,12 +3,41 @@ use a plain fake. Nothing here depends on a UI framework."""
 
 from __future__ import annotations
 
+from collections.abc import Coroutine
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Protocol
+from typing import Any, Protocol
 
 from mycoder.hook import HookRule
 from mycoder.permission import Mode
 from mycoder.skills import Skill
+
+
+@dataclass(frozen=True)
+class WorktreeSummary:
+    name: str
+    path: Path
+    branch: str
+    current: bool
+    manual: bool
+
+
+class WorktreeControl(Protocol):
+    """What /worktree may do (ch14 F24-F29). Errors are raised with a message to show."""
+
+    async def create(self, name: str) -> tuple[Path, str]:
+        """(path, branch) of the new manual Worktree."""
+
+    def list(self) -> list[WorktreeSummary]: ...
+
+    async def enter(self, name: str) -> Path: ...
+
+    async def exit(self, remove: bool, discard: bool) -> tuple[str, bool]:
+        """(name, removed)."""
+
+    async def remove(self, name: str, discard: bool) -> None: ...
+
+    def current(self) -> str | None: ...
 
 
 class UI(Protocol):
@@ -74,3 +103,11 @@ class UI(Protocol):
 
     def hook_sources(self) -> list[Path]:
         """The hooks.yaml files that were read."""
+
+    # ---- Worktrees (ch14) ----
+
+    def worktrees(self) -> WorktreeControl | None:
+        """None outside a git repository root."""
+
+    def run_async(self, coro: Coroutine[Any, Any, None]) -> None:
+        """Run a command's async part in the background (handlers are synchronous)."""

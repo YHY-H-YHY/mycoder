@@ -10,6 +10,7 @@ from mycoder.permission import Mode
 
 FORK_NAME = "__fork__"
 INHERIT = "inherit"
+WORKTREE = "worktree"  # isolation: run in a temporary git Worktree (ch14 F21)
 
 
 class Source(IntEnum):
@@ -38,6 +39,7 @@ class Definition:
     permission_mode: Mode | None = None  # None = the main session's mode (F11)
     dont_ask: bool = False  # permissionMode: dontAsk
     background: bool = False  # always run in the background
+    isolation: str = ""  # "" or WORKTREE (ch14)
     path: Path | None = None
     source: Source = Source.BUILTIN
 

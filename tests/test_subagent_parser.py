@@ -97,3 +97,40 @@ def test_parse_file(tmp_path):
         parse_file(bad, Source.USER)
     with pytest.raises(DefinitionError, match="无法读取"):
         parse_file(tmp_path / "missing.md", Source.USER)
+
+
+# ---- ch14 F21: isolation ----
+
+ISO = "---\nname: w\ndescription: d\nisolation: {value}\n---\nbody\n"
+
+
+@pytest.mark.parametrize("value", ["worktree", "Worktree", " WORKTREE "])
+def test_isolation_worktree(value):
+    d, warnings = parse(ISO.format(value=value))
+    assert d.isolation == "worktree" and warnings == []
+
+
+@pytest.mark.parametrize("value", ["docker", "1", "[a]"])
+def test_isolation_bad(value):
+    d, warnings = parse(ISO.format(value=value))
+    assert d.isolation == "" and "isolation" in warnings[0]
+
+
+def test_isolation_default():
+    d, _ = parse("---\nname: w\ndescription: d\n---\nbody\n")
+    assert d.isolation == ""
+    d, warnings = parse(ISO.format(value='""'))
+    assert d.isolation == "" and warnings == []
+
+
+def test_describe_marks_isolation(tmp_path):
+    from mycoder.subagent import AgentCatalog, AgentRoots
+
+    root = tmp_path / "agents"
+    root.mkdir()
+    (root / "w.md").write_text(ISO.format(value="worktree"), encoding="utf-8")
+    c = AgentCatalog(AgentRoots(root, tmp_path / "u"))
+    c.load()
+    line = next(x for x in c.describe().splitlines() if x.startswith("- w："))
+    assert line.endswith("（Worktree 隔离）")
+    assert "Worktree" not in next(x for x in c.describe().splitlines() if "Explore" in x)

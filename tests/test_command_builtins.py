@@ -30,7 +30,7 @@ from mycoder.prompt import EXECUTE_DIRECTIVE
 from mycoder.skills import ExecMode, Skill, Tier
 
 NAMES = ["clear", "compact", "do", "exit", "help", "hooks", "memory", "permission", "plan",
-         "resume", "session", "skills", "status"]
+         "resume", "session", "skills", "status", "worktree"]
 
 
 def make_skill(name, description="说明", mode=ExecMode.INLINE, tier=Tier.BUILTIN):
@@ -123,6 +123,12 @@ class FakeUI:
     def hook_sources(self):
         return self.sources
 
+    def worktrees(self):
+        return None
+
+    def run_async(self, coro):
+        coro.close()
+
 
 @pytest.fixture
 def ui(tmp_path):
@@ -140,14 +146,14 @@ def run(reg, ui, text):
 
 
 def test_builtins(reg):
-    assert len(reg) == 13
+    assert len(reg) == 14
     assert sorted(c.name for c in reg) == NAMES
     kinds = {c.name: c.kind for c in reg}
     assert {n for n, k in kinds.items() if k is Kind.LOCAL} == {
         "help", "status", "memory", "permission", "session", "skills", "hooks"}
     assert {n for n, k in kinds.items() if k is Kind.PROMPT} == {"do"}
     assert not any(c.skill for c in reg)
-    assert [c.name for c in reg if c.takes_args] == ["plan"]
+    assert [c.name for c in reg if c.takes_args] == ["plan", "worktree"]
     assert [c.name for c in reg if c.any_time] == ["exit"]
     assert {a: reg.lookup(a).name for a in ("h", "new", "quit")} == {
         "h": "help", "new": "clear", "quit": "exit"}
@@ -156,7 +162,7 @@ def test_builtins(reg):
 def test_help(reg, ui):
     out = run(reg, ui, "/help")
     lines = out.splitlines()
-    assert lines[0] == HELP_HEADER and len(lines) == 14
+    assert lines[0] == HELP_HEADER and len(lines) == 15
     assert [x.split()[0] for x in lines[1:]] == [f"/{n}" for n in NAMES]
     assert "/plan [任务]" in out
     assert run(reg, ui, "/h") == out and run(reg, ui, "/HELP") == out
@@ -232,7 +238,7 @@ def test_skill_commands(reg, ui):
     assert cmd.skill and cmd.kind is Kind.PROMPT and cmd.description == "提交改动 [skill]"
     assert cmd.usage == "/commit [参数]"
     assert reg.lookup("help").skill is False
-    assert len(reg) == 15
+    assert len(reg) == 16
     run(reg, ui, "/commit 只提交文档")
     run(reg, ui, "/review")
     assert ui.calls == [("run_skill", "commit", "只提交文档"), ("run_skill", "review", "")]
@@ -241,13 +247,13 @@ def test_skill_commands(reg, ui):
     # A hot update replaces the whole set.
     assert sync_skill_commands(reg, [make_skill("test")]) == []
     assert reg.lookup("commit") is None and reg.lookup("review") is None
-    assert reg.lookup("test").skill and len(reg) == 14
+    assert reg.lookup("test").skill and len(reg) == 15
     assert [c.name for c in reg.complete("te")] == ["test"]
 
 
 def test_unregister(reg):
     reg.unregister("clear")
-    assert reg.lookup("clear") is None and reg.lookup("new") is None and len(reg) == 12
+    assert reg.lookup("clear") is None and reg.lookup("new") is None and len(reg) == 13
     reg.unregister("quit")  # an alias is not a command name
     assert reg.lookup("exit") is not None
     reg.unregister("nope")

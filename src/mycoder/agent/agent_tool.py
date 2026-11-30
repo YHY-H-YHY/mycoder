@@ -15,6 +15,7 @@ import logging
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
 from mycoder.agent.subagent import (
@@ -23,6 +24,12 @@ from mycoder.agent.subagent import (
     MaxTurnsReached,
     SubAgentFailed,
     child_registry,
+)
+from mycoder.agent.worktree_run import (
+    CREATE_FAILED,
+    NO_WORKTREE,
+    WorktreeLease,
+    build_worktree_notice,
 )
 from mycoder.permission import Mode
 from mycoder.providers.base import Provider, SystemPrompt
@@ -37,6 +44,7 @@ from mycoder.subagent import (
 from mycoder.task.manager import EventSink, TaskManager
 from mycoder.tools.base import Tool, ToolContext, ToolResult
 from mycoder.tools.filter import AGENT_TOOL, apply_agent_tool_filter
+from mycoder.worktree import WorktreeError, WorktreeManager, random_agent_name
 
 log = logging.getLogger("mycoder.subagent")
 
@@ -112,13 +120,17 @@ class AgentTool(Tool):
                  background_enabled: bool = True,
                  resolve_provider: PROVIDER_RESOLVER | None = None,
                  auto_background: float = AUTO_BACKGROUND_SECONDS,
-                 clock: Callable[[], float] = time.monotonic) -> None:
+                 clock: Callable[[], float] = time.monotonic,
+                 worktrees: WorktreeManager | None = None,
+                 environment_for: Callable[[Path], str] | None = None) -> None:
         self.catalog = catalog
         self.manager = manager
         self.background_enabled = background_enabled
         self.resolve_provider = resolve_provider
         self.auto_background = auto_background
         self._clock = clock
+        self.worktrees = worktrees  # ch14: None outside a git repository root
+        self.environment_for = environment_for  # a directory's environment section
         self.description = build_description(catalog)
 
     def _provider(self, model: str) -> Provider | None:
@@ -184,12 +196,28 @@ class AgentTool(Tool):
             allowed = apply_agent_tool_filter(
                 all_names, background=background, custom=definition.is_custom,
                 allowed=definition.tools, disallowed=definition.disallowed_tools)
-            system = SystemPrompt(self._stable(definition, parent), parent.system.environment)
+            env = parent.system.environment
+            isolated: dict[str, Any] = {}
+            task_text = prompt
+            if definition.isolation:  # ch14 F21/F22
+                if self.worktrees is None:
+                    return ToolResult.error(NO_WORKTREE)
+                wt_name = random_agent_name()
+                try:
+                    wt = await self.worktrees.create(wt_name, "HEAD", manual=False)
+                except WorktreeError as e:
+                    return ToolResult.error(CREATE_FAILED.format(error=e))
+                if self.environment_for is not None:
+                    env = self.environment_for(wt.path)
+                isolated = {"cwd": wt.path, "permissions": parent.permissions.scoped(wt.path),
+                            "isolation": WorktreeLease(self.worktrees, wt_name,
+                                                       parent.ctx.cwd)}
+                task_text = build_worktree_notice(parent.ctx.cwd, wt.path) + "\n\n" + prompt
+            system = SystemPrompt(self._stable(definition, parent), env)
             child = parent.build_child(
                 registry=child_registry(parent.registry, allowed), system=system,
                 provider=provider, label=definition.name, kind="agent",
-                max_turns=definition.max_turns, dont_ask=definition.dont_ask)
-            task_text = prompt
+                max_turns=definition.max_turns, dont_ask=definition.dont_ask, **isolated)
         log.info("subagent %s start: %s, mode=%s, tools=%d, model=%s", child.label,
                  "background" if background else "foreground", mode.value,
                  len(allowed), child.provider.config.model)

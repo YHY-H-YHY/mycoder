@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from mycoder.permission import parse_mode
-from mycoder.subagent.definition import INHERIT, Definition, Source
+from mycoder.subagent.definition import INHERIT, WORKTREE, Definition, Source
 
 MAX_DEFINITION_BYTES = 256 * 1024
 NAME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_-]{0,31}$")
@@ -92,6 +92,16 @@ def parse_definition(text: str, path: Path | None, source: Source
         warnings.append(f"{where}：background 必须是 true 或 false，已按 false 处理")
         background = False
 
+    isolation = meta.get("isolation")
+    if isolation is None or (isinstance(isolation, str) and not isolation.strip()):
+        isolation = ""
+    elif isinstance(isolation, str) and isolation.strip().lower() == WORKTREE:
+        isolation = WORKTREE
+    else:
+        warnings.append(
+            f"{where}：isolation 取值非法：{isolation}（可选 worktree），已按不隔离处理")
+        isolation = ""
+
     return Definition(
         name=name,
         description=" ".join(description.split()),
@@ -103,6 +113,7 @@ def parse_definition(text: str, path: Path | None, source: Source
         permission_mode=mode,
         dont_ask=dont_ask,
         background=background,
+        isolation=isolation,
         path=path,
         source=source,
     ), warnings
