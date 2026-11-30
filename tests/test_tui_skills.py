@@ -63,7 +63,7 @@ async def test_builtin_skill_commands_in_help_and_menu(fake_protocol, tmp_path):
         rows = {x.split()[0]: x for x in lines[1:]}
         for name in ("/commit", "/review", "/test"):
             assert rows[name].startswith(f"  {name} [参数]") and rows[name].endswith("[skill]")
-        assert "/skills" in rows and "/hooks" in rows and len(rows) == 17
+        assert "/skills" in rows and "/hooks" in rows and len(rows) == 18
         await pilot.press("slash", "r")
         await pilot.pause()
         assert [c.name for c in app.completion.items] == ["resume", "review"]

@@ -24,11 +24,18 @@ PROJECT_HOOKS = "已启用 {n} 条项目级 Hook（{path}），它们会自动�
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="mycoder", description="终端 AI 编程助手")
     parser.add_argument("--version", action="version", version=f"mycoder {__version__}")
+    from mycoder.team.runner import add_arguments
+
+    add_arguments(parser)  # ch15: the hidden teammate-process flags
     return parser
 
 
 def run(argv: list[str] | None = None) -> int:
-    build_parser().parse_args(argv)
+    args = build_parser().parse_args(argv)
+    if args.team_member:  # ch15 F12: a pane teammate (tmux / Windows Terminal)
+        from mycoder.team.runner import main_member
+
+        return main_member(args)
 
     import mycoder.providers  # noqa: F401  (registers the built-in protocols)
     from mycoder.providers import available_protocols
@@ -77,6 +84,10 @@ def run(argv: list[str] | None = None) -> int:
     agent_warnings = agents.load()
     # ch14 F3/F34: Worktrees at a git repository root only; anywhere else, silently off.
     worktrees, worktree_warnings = load_worktrees(cwd)
+    # ch15 F34-F36: Coordinator mode needs the feature flag and the environment variable.
+    from mycoder import coordinator
+
+    coordinated = coordinator.is_enabled(config)
     mcp_config = load_mcp_config(cwd)
     if mcp_config.servers:
         print(f"正在连接 {len(mcp_config.servers)} 个 MCP server…", file=sys.stderr, flush=True)
@@ -86,7 +97,8 @@ def run(argv: list[str] | None = None) -> int:
                                skill_warnings=skill_warnings, hooks=hooks,
                                hook_warnings=hook_warnings, agents=agents,
                                agent_warnings=agent_warnings, worktrees=worktrees,
-                               worktree_warnings=worktree_warnings))
+                               worktree_warnings=worktree_warnings,
+                               coordinator=coordinated, config_path=path))
 
 
 GITIGNORE_HINT = ("建议在 .gitignore 中加入 .mycoder/worktrees/ 和 "
@@ -115,7 +127,8 @@ async def run_app(config: Any, mcp_config: Any, *, app_factory: Callable[..., An
                   skill_warnings: Sequence[str] = (), hooks: Any = None,
                   hook_warnings: Sequence[str] = (), agents: Any = None,
                   agent_warnings: Sequence[str] = (), worktrees: Any = None,
-                  worktree_warnings: Sequence[str] = ()) -> int:
+                  worktree_warnings: Sequence[str] = (), coordinator: bool = False,
+                  config_path: Path | None = None) -> int:
     """Connect the MCP servers, run the TUI and close the connections, all in one event
     loop: the SDK's streams belong to the loop that created them (ch07 F9 / F11).
     With ``root`` the session archive is on and expired sessions are cleaned up in the
@@ -164,6 +177,10 @@ async def run_app(config: Any, mcp_config: Any, *, app_factory: Callable[..., An
         notices += [f"⚠ {w}" for w in worktree_warnings]  # ch14 F31/F34
         if worktrees is not None:
             extra["worktrees"] = worktrees
+        if coordinator:  # ch15
+            extra["coordinator"] = True
+        if config_path is not None:
+            extra["config_path"] = config_path
         app = app_factory(config, extra_tools=startup.tools, notices=notices,
                           instructions=instructions, memory=memory,
                           persist_sessions=root is not None, commands=commands,
@@ -198,7 +215,9 @@ def _hook_notices(hooks: Any, root: Path | None) -> list[str]:
     return [f"⚠ {PROJECT_HOOKS.format(n=len(project), path=project[0].source)}"]
 
 
-SUBAGENT_TOOLS = ("Agent", "TaskList", "TaskGet", "TaskStop", "SendMessage")  # ch13
+SUBAGENT_TOOLS = ("Agent", "TaskList", "TaskGet", "TaskStop", "SendMessage",  # ch13
+                  "TeamCreate", "TeamDelete", "TeamTaskCreate", "TeamTaskGet",  # ch15
+                  "TeamTaskList", "TeamTaskUpdate")
 
 
 def _check_skills(skills: Any, mcp_tools: Sequence[Any], subagents: bool = False) -> bool:

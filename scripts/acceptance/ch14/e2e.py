@@ -196,7 +196,8 @@ async def flow(cfg) -> None:
         check("E5: 进入成功，状态里的目录是 Worktree",
               "已进入" in out and app.work_dir() == WT_DIR / "cwd-test")
         start = len(agent.history)
-        await submit(pilot, "请用 read_file 工具读取 probe.txt（相对路径），把里面的探针内容告诉我。")
+        await submit(pilot, "请用 read_file 工具读取 probe.txt（相对路径），"
+                            "把里面的探针内容告诉我。")
         await finish(pilot)
         reads = [c for n, c in tool_results(agent.history, start) if n == "read_file"]
         check("E5: 在 Worktree 中读到 probe.txt", any(PROBE in c for c in reads)

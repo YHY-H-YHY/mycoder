@@ -23,7 +23,7 @@ from mycoder.permission.rules import (
     parse_rule,
     split_command,
 )
-from mycoder.permission.sandbox import Sandbox
+from mycoder.permission.sandbox import Sandbox, temp_roots
 from mycoder.permission.settings import LoadedSettings, append_allow, load_settings
 from mycoder.permission.types import Category, Choice, Decision, Effect, Mode, Source, Verdict
 
@@ -118,9 +118,15 @@ class PermissionEngine:
         """A view whose sandbox is ``root`` (a Worktree, ch14 F19). The rule set, the layers
         and the start mode are shared; "always allow" still writes to the main project."""
         view = copy.copy(self)
-        view.sandbox = Sandbox(root)
+        view.sandbox = Sandbox(root, self.sandbox.extra)
         view.root = view.sandbox.root
         return view
+
+    def allow_temp_dirs(self) -> PermissionEngine:
+        """ch15 F44: file tools may also use the system temp directories. Turned on by
+        the app and the teammate process; scoped views keep it."""
+        self.sandbox = Sandbox(self.sandbox.root, temp_roots())
+        return self
 
     # ---- target extraction ----
 
@@ -173,10 +179,12 @@ class PermissionEngine:
             return Verdict(Decision.DENY, Source.SANDBOX, error)
         if target.kind == "path":
             assert target.path is not None
-            if not self.sandbox.contains(target.path):
+            if not self.sandbox.allows(target.path):
+                where = f"{self.root} 内的文件"
+                if self.sandbox.extra:
+                    where += "和系统临时目录"
                 return Verdict(Decision.DENY, Source.SANDBOX,
-                               f"路径在项目目录之外：{target.raw}。"
-                               f"只能访问 {self.root} 内的文件。")
+                               f"路径在项目目录之外：{target.raw}。只能访问 {where}。")
 
         # 3. Rules (one merged set: deny > ask > allow).
         name = rule_name(tool_name)

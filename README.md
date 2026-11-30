@@ -1,6 +1,6 @@
 # mycoder
 
-运行在终端里的全屏 AI 编程助手（ch13 版本，0.13.0）。
+运行在终端里的全屏 AI 编程助手（ch15 版本，0.15.0）。
 
 - 基于 [Textual](https://textual.textualize.io/) 的全屏界面：YHY 青色横幅、可滚动对话区、圆角输入框、状态栏
 - 支持 **deepseek** 和 **openai** 两种协议，流式输出（自己解析 SSE）
@@ -15,6 +15,8 @@
 - Skill：把常用的一套提示词写成 Markdown 文件，`/名字` 一键运行，或由模型按需加载；内置 commit、review、test
 - Hook：在会话、轮次、工具调用等固定时刻自动执行 shell / prompt / http 动作
 - SubAgent：模型用 `Agent` 工具把子任务交给独立的子 Agent（内置 general-purpose、Explore、Plan，也可自定义角色），或 fork 出继承上下文的后台分身；后台任务完成后自动通知
+- Worktree 隔离：子 Agent 或你自己在独立的 git Worktree 里工作，互不干扰
+- Agent Team：主 Agent 作为 Lead 组建长期团队，队员各占一个 Worktree，通过邮箱和共享任务清单协作；支持计划审批、收工协议和只派人不动手的 Coordinator 模式
 
 ## 安装
 
@@ -230,6 +232,19 @@ hooks:
 - **过期清理**：启动时和之后每小时，删除超过 24 小时、没有修改、也没有只存在于自己分支上的 commit 的 `agent-a*` Worktree；手动创建的和当前所在的从不自动删除。
 - **搜索**：在项目目录里用 Glob / Grep 时自动跳过 `.mycoder/worktrees/`。
 - 建议在 `.gitignore` 加入 `.mycoder/worktrees/` 和 `.mycoder/worktree_session.json`，缺少时启动会提示。
+
+## Agent Team
+
+主 Agent 可以作为 **Lead** 组建一支长期存在的团队：队员各自在自己的 Worktree 里工作，干完一段就空闲等待，收到新消息再在原对话里继续。需要在 git 仓库根目录启动。
+
+- **工具**：`TeamCreate` / `TeamDelete` 建删团队；`Agent(team_name=..., name=...)` 派生队员（加 `plan_mode_required: true` 时队员先交计划、等 Lead 批准）；`TeamTaskCreate` / `TeamTaskGet` / `TeamTaskList` / `TeamTaskUpdate` 维护带依赖的共享任务清单（有团队后才对 Lead 可见）；`SendMessage` 发消息，`name` 填队员名、`lead` 或 `*`（广播），`type` 可选 `shutdown_request` / `shutdown_response` / `plan_approval_request` / `plan_approval_response`。普通子 Agent 看不到这些工具，队员不能再派生队员。
+- **存储**：`~/.mycoder/teams/<团队>/` 下有 `config.json`（成员、后端、活跃状态）、`tasks.json` 和 `mailbox/<agent_id>.json`；多个进程同时读写时用锁文件互斥（重试 + 超过 10 秒的旧锁视为失效）。队员的 Worktree 是 `.mycoder/worktrees/team-<团队>+<队员>`，分支 `worktree-team-<团队>+<队员>`。
+- **后端**（建团时检测一次）：在 tmux 里 → tmux 窗格；在 Windows Terminal 里（有 `WT_SESSION` 且能找到 `wt`）→ `wt split-pane` 新窗格；装了 tmux → 后台 tmux 会话；否则同进程后台任务。窗格里的队员是独立的 `mycoder --team-member` 进程，每秒看一次邮箱。
+- **汇报**：队员每段工作结束时，最后一条回复作为 `[idle] 名字 (reason: available)` 写进 Lead 的邮箱；Lead 每秒收一次，对话区出现 `⚑ 收到 N 条队员消息`，内容以 `<team-update>` 附在下一次请求里；Lead 空闲时自动开始一轮处理。
+- **权限**：队员一律免询问运行，沙箱收窄到自己的 Worktree（以及系统临时目录）。合并由 Lead 在项目根目录用 `git merge worktree-team-<团队>+<队员> --no-ff` 完成。
+- **`/team` 命令**：`list` 列出团队；`info <团队>` 看成员、Worktree、窗格和任务数；`delete <团队> [--force]` 删除团队（结束队员、删除它们的 Worktree 与会话；有活跃成员时要加 `--force`）；`kill <队员>` 强制结束一名队员（Worktree 保留）。
+- **重启后**：只加载属于当前项目的团队；窗格已不在的队员标为空闲。给同进程队员发消息时，会从它的会话存档重建对话再继续。
+- **Coordinator 模式**：配置里写 `features: {coordinator_mode: true}` **并且**设置环境变量 `MYCODER_COORDINATOR_MODE=1` 才开启（启动时决定，运行中不变）。状态栏显示 `[COORDINATOR]`；主 Agent 只剩派人、团队、任务、消息和读类工具（外加 bash 用来合并），系统提示要求它按 Research → Synthesis → Implementation → Verification 推进、派完就停手。`features: {fork_teammate: true}` 时，不写 `subagent_type` 的队员继承 Lead 的对话上下文（默认是 general-purpose）。
 
 ## 工具
 
@@ -481,7 +496,7 @@ iteration 2 usage: in=2020 out=166 cache_hit=1792
 
 ## 状态栏
 
-左侧是模式徽标和 `Shift+Tab 切换` 提示，右侧是 `↑输入 ↓输出` 累计 token（每次请求都会重发完整历史，所以输入数会随轮次快速增长）和模型名。
+左侧是模式徽标（Coordinator 模式时后面跟 `[COORDINATOR]`）和 `Shift+Tab 切换` 提示，右侧是 `↑输入 ↓输出` 累计 token（每次请求都会重发完整历史，所以输入数会随轮次快速增长）和模型名。
 
 > 为什么不用 Shift+Enter：大多数终端发送 Shift+Enter 时和普通 Enter 完全一样，程序无法区分；Ctrl+J 在几乎所有终端里都能可靠识别，不需要额外设置。
 

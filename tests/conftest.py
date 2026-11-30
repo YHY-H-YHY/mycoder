@@ -14,6 +14,13 @@ from mycoder.providers.base import Provider
 FIXTURES = Path(__file__).parent / "fixtures"
 
 
+@pytest.fixture(autouse=True)
+def _isolated_teams(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """ch15: an app built by a test never touches the real ~/.mycoder/teams."""
+    monkeypatch.setattr("mycoder.team.manager.default_teams_dir",
+                        lambda: tmp_path / ".mycoder-teams")
+
+
 @pytest.fixture
 def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """Redirect ~/.mycoder to a temporary directory."""

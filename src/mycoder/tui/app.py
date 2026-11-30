@@ -17,7 +17,7 @@ from textual.binding import Binding
 from textual.containers import Horizontal, VerticalScroll
 from textual.widgets import Static
 
-from mycoder import __version__
+from mycoder import __version__, coordinator
 from mycoder.agent import Agent, Mode, Turn, UsageReport
 from mycoder.agent.events import IterationStarted, PromptBlocked, PromptChecking, TurnEnded
 from mycoder.command import PLAN_NOTICE, Registry, build_registry, dispatch, sync_skill_commands
@@ -68,6 +68,8 @@ SKILL_GONE = "Skill {name} 已不存在"
 MOVED_TO_BACKGROUND = "已把 {n} 个前台子 Agent 转入后台，完成后会通知主 Agent"
 WORKTREE_RESTORED = ("已恢复上次的 Worktree 会话 {name}，工作目录：{path}"
                      "（/worktree exit 回到项目目录）")
+TEAM_MAIL_NOTICE = "⚑ 收到 {n} 条队员消息（{who}）"
+COORDINATOR_NOTICE = "Coordinator 模式已开启：主 Agent 只负责派人、决策和合并，不能写文件"
 
 
 def mode_notice(mode: Mode) -> str:
@@ -105,6 +107,9 @@ class MyCoderApp(App[None]):
         hooks: HookEngine | None = None,
         agents: AgentCatalog | None = None,
         worktrees: Any = None,
+        coordinator: bool = False,
+        config_path: Path | None = None,
+        team_dir: Path | None = None,
     ) -> None:
         super().__init__()
         self.config = config
@@ -114,7 +119,8 @@ class MyCoderApp(App[None]):
         self.provider_config: ProviderConfig | None = None
         self.agent: Agent | None = None
         self.turn: Turn | None = None  # the running turn, if any
-        self.permissions = permissions or PermissionEngine.load(self.cwd)
+        # ch15 F44: the production engine may also use the system temp directories.
+        self.permissions = permissions or PermissionEngine.load(self.cwd).allow_temp_dirs()
         self.mode = self.permissions.start_mode
         self._extra_tools = tuple(extra_tools)  # e.g. MCP tools (ch07)
         self._notices = tuple(notices)
@@ -136,6 +142,12 @@ class MyCoderApp(App[None]):
         self.workspaces: WorkspaceCache | None = None
         self.workspace_dir = self.cwd  # where the main agent works now
         self._sweep: asyncio.Task[None] | None = None
+        # ch15: teams (created with the sub-agent tools), Coordinator mode, lead mail.
+        self.coordinator = coordinator
+        self.config_path = config_path
+        self._team_dir = team_dir
+        self.team_manager: Any = None
+        self._lead_mail: asyncio.Task[None] | None = None
 
     @property
     def busy(self) -> bool:
@@ -173,6 +185,9 @@ class MyCoderApp(App[None]):
 
     def on_mount(self) -> None:
         self.prompt.completion = self.completion
+        if self.coordinator:
+            self.status.set_badge(coordinator.BADGE)
+            self.chat.mount(ModeNotice(COORDINATOR_NOTICE))
         self.status.set_mode(self.mode)
         for warning in self.permissions.warnings:
             self.chat.mount(ModeNotice(f"⚠ {warning}"))
@@ -223,6 +238,7 @@ class MyCoderApp(App[None]):
         )
         if catalog is not None:  # hot updates check whitelists against these (ch11 F16)
             catalog.set_known_tools(self.agent.registry.names())
+        self._setup_lead(cfg)
         self.agent.session_event(Event.SESSION_START, self.mode)  # ch12 F9
         self._start_worktrees()
         self.status.set_model(cfg.model)
@@ -246,23 +262,103 @@ class MyCoderApp(App[None]):
     def _register_subagent_tools(self, registry: Any) -> None:
         from mycoder.agent.agent_tool import AgentTool
         from mycoder.task import TaskManager, task_tools
+        from mycoder.task.names import AgentNameRegistry
+        from mycoder.team import TeamManager, team_admin_tools, team_task_tools
 
         assert self.agent_catalog is not None
+        names = AgentNameRegistry()
         self.tasks = TaskManager(on_done=self._on_task_done,
-                                 on_approval=self._on_task_approval)
+                                 on_approval=self._on_task_approval, names=names)
+        from mycoder.team import manager as team_manager
+
+        teams = TeamManager(self._team_dir or team_manager.default_teams_dir(), self.cwd,
+                            worktrees=self.worktree_manager, tasks=self.tasks, names=names,
+                            config_path=self.config_path,
+                            fork_teammate=self.config.fork_teammate)
+        teams.catalog = self.agent_catalog
+        teams.resolve_provider = self._provider_for_model
+        teams.environment_for = self._environment_for
+        self.team_manager = teams
+        for warning in teams.warnings:
+            self.chat.mount(ModeNotice(f"⚠ {warning}"))
         registry.register(AgentTool(self.agent_catalog, self.tasks,
                                     background_enabled=self.config.subagent_background,
                                     resolve_provider=self._provider_for_model,
                                     worktrees=self.worktree_manager,
-                                    environment_for=self._environment_for))
-        for tool in task_tools(self.tasks):
+                                    environment_for=self._environment_for, teams=teams))
+        for tool in [*task_tools(self.tasks, teams), *team_admin_tools(teams),
+                     *team_task_tools(teams)]:
             registry.register(tool)
+
+    # ---- teams (ch15) ----
+
+    LEAD_MAIL_INTERVAL = 1.0  # F32: seconds between two looks at the lead's mailboxes
+
+    def _setup_lead(self, cfg: ProviderConfig) -> None:
+        """The main agent as a lead: team tool visibility, Coordinator mode, lead mail."""
+        agent = self.agent
+        assert agent is not None
+        if self.team_manager is not None or self.coordinator:
+            agent.tool_filter = self._lead_tool_filter
+        if self.coordinator:  # F37: fixed for the whole run
+            agent.extra_prompt = coordinator.system_prompt_suffix()
+            agent._rebuild_stable()
+            log.info("coordinator mode on")
+        teams = self.team_manager
+        if teams is None:
+            return
+        teams.lead = agent
+        teams.provider_name = cfg.name
+        if self._lead_mail is None:
+            self._lead_mail = asyncio.create_task(self._lead_mail_loop())
+
+    def _lead_tool_filter(self, name: str) -> bool:
+        from mycoder.tools.filter import TEAM_TASK_TOOLS
+
+        if name in TEAM_TASK_TOOLS and (self.team_manager is None
+                                        or not self.team_manager.has_teams()):
+            return False
+        return not self.coordinator or coordinator.allowed(name)
+
+    async def _lead_mail_loop(self) -> None:
+        teams = self.team_manager
+        try:
+            await teams.refresh_liveness()
+        except Exception as e:
+            log.warning("team liveness check failed: %s", type(e).__name__)
+        while True:
+            await asyncio.sleep(self.LEAD_MAIL_INTERVAL)
+            try:
+                items = await teams.poll_lead_mail()
+                if items and not self._closing:
+                    self.deliver_team_mail(items)
+            except Exception as e:  # N6: never take the app down
+                log.warning("lead mail poll failed: %s", type(e).__name__)
+
+    def deliver_team_mail(self, items: Sequence[Any]) -> None:
+        """F32: the next request carries a <team-update>; an idle lead starts a turn."""
+        from mycoder.team import TEAM_UPDATE_PROMPT, team_update
+
+        agent = self.agent
+        if agent is None:
+            return
+        agent.runtime.notifications.append(team_update(items))
+        who = "、".join(dict.fromkeys(m.from_ for _, m in items))
+        self._notice(TEAM_MAIL_NOTICE.format(n=len(items), who=who))
+        log.info("lead mail: %d message(s)", len(items))
+        if not self.busy:
+            self._start_turn(TEAM_UPDATE_PROMPT, TEAM_UPDATE_PROMPT)
+
+    def teams(self) -> Any:
+        return self.team_manager
 
     def _on_task_done(self, task: Any) -> None:
         """F18: the notification goes to the next request; the user gets a notice."""
         from mycoder.task import build_task_notification, done_notice
 
         if self._closing or self.agent is None:
+            return
+        if getattr(task, "team", ""):  # ch15 F33: teammates report through the mailbox
             return
         self.agent.runtime.notifications.append(build_task_notification(task))
         self._notice(done_notice(task))
@@ -356,8 +452,12 @@ class MyCoderApp(App[None]):
         self._closing = True
         if self._sweep is not None:
             self._sweep.cancel()
+        if self._lead_mail is not None:
+            self._lead_mail.cancel()
         if self.tasks is not None:
             await self.tasks.shutdown()
+        if self.team_manager is not None:
+            await self.team_manager.shutdown()
         if self.writer is not None:
             self.writer.close()
         if self._client is not None and hasattr(self._client, "aclose"):

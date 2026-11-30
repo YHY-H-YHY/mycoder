@@ -111,3 +111,8 @@ class UI(Protocol):
 
     def run_async(self, coro: Coroutine[Any, Any, None]) -> None:
         """Run a command's async part in the background (handlers are synchronous)."""
+
+    # ---- teams (ch15) ----
+
+    def teams(self) -> Any:
+        """The TeamManager (list / get / delete / kill_member / task_counts), or None."""

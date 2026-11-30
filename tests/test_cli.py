@@ -103,7 +103,7 @@ def test_startup_loads_instructions_memory_and_cleans(env):
     assert app._persist is True
     assert [p.name for p in sessions.iterdir()] == ["1717000000-abc12345"]
     # ch10: 12 built-ins; ch11: plus the three built-in Skills; ch12: /hooks; ch14: /worktree
-    assert len(app.commands) == 17
+    assert len(app.commands) == 18  # ch15: /team
     assert sorted(c.name for c in app.commands if c.skill) == ["commit", "review", "test"]
     assert app.skill_catalog.names() == ["commit", "review", "test"]
     assert app.instruction_files == (cwd / "MYCODER.md",)

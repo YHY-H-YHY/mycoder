@@ -76,6 +76,11 @@ class AppConfig:
     # ch13 F32: YAML key enable_subagent_background. False: every sub-agent runs in the
     # foreground and the fork path is refused.
     subagent_background: bool = True
+    # ch15 F36/F38: the ``features`` section. coordinator_mode is one of the two locks of
+    # Coordinator mode (the other is MYCODER_COORDINATOR_MODE); fork_teammate lets a
+    # teammate without a role fork the lead's conversation.
+    coordinator_mode: bool = False
+    fork_teammate: bool = False
 
     def secrets(self) -> list[str]:
         return [p.api_key for p in self.providers if p.api_key]
@@ -154,4 +159,15 @@ def load_config(path: Path, known_protocols: Collection[str]) -> AppConfig:
         background = True
     if not isinstance(background, bool):
         raise ConfigError("enable_subagent_background 必须是 true 或 false")
-    return AppConfig(providers=providers, subagent_background=background)
+    features = raw.get("features") or {}
+    if not isinstance(features, dict):
+        raise ConfigError("features 必须是映射")
+    flags: dict[str, bool] = {}
+    for key in ("coordinator_mode", "fork_teammate"):
+        value = features.get(key, False)
+        if value is None:
+            value = False
+        if not isinstance(value, bool):
+            raise ConfigError(f"features.{key} 必须是 true 或 false")
+        flags[key] = value
+    return AppConfig(providers=providers, subagent_background=background, **flags)

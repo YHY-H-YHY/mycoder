@@ -675,6 +675,8 @@ class StatusBar(Horizontal):
         super().__init__(**kwargs)
         self.input_tokens = 0
         self.output_tokens = 0
+        self.badge_text = ""  # ch15: e.g. [COORDINATOR], shown after the mode
+        self._shown_mode: Mode | None = None
 
     def compose(self):
         yield Static(Text(""), id="status-mode")
@@ -684,8 +686,16 @@ class StatusBar(Horizontal):
     def set_model(self, model: str) -> None:
         self.query_one("#status-model", Static).update(Text(model))
 
+    def set_badge(self, text: str) -> None:
+        self.badge_text = text
+        if self._shown_mode is not None:
+            self.set_mode(self._shown_mode)
+
     def set_mode(self, mode: Mode) -> None:
+        self._shown_mode = mode
         badge = Text(f" {mode.label} ", style=MODE_STYLES[mode])
+        if self.badge_text:
+            badge.append(f" {self.badge_text}", style="bold yellow")
         badge.append("  Shift+Tab 切换", style="dim")
         self.query_one("#status-mode", Static).update(badge)
 

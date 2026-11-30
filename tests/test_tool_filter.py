@@ -13,7 +13,8 @@ ALL = ["read_file", "write_file", "edit_file", "bash", "glob", "grep", "mcp__fs_
        "Agent", "TaskList", "TaskGet", "TaskStop", "SendMessage", "load_skill"]
 
 
-BANNED = ("Agent", "TaskList", "TaskGet", "TaskStop", "SendMessage")
+BANNED = ("Agent", "TaskList", "TaskGet", "TaskStop", "SendMessage", "TeamTaskCreate",
+          "TeamTaskGet", "TeamTaskList", "TeamTaskUpdate", "TeamCreate", "TeamDelete")
 
 
 def test_constants():

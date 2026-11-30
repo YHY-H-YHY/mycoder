@@ -91,21 +91,41 @@ class SendMessageTool(_TaskTool):
     name = "SendMessage"
     display_name = "SendMessage"
     description = ("给一个已完成的后台子 Agent（启动时用 name 命名）发送新消息，让它在原有上下文里"
-                   "继续工作。跑完后会再次收到 <task-notification>。")
+                   "继续工作。跑完后会再次收到 <task-notification>。\n"
+                   "Team 里：name 填队员名、agent_id、lead 或 *（广播），消息写进对方邮箱；"
+                   "空闲的队员收到后会在原对话里继续工作。type 可选 text（默认）、"
+                   "shutdown_request、shutdown_response、plan_approval_request、"
+                   "plan_approval_response；回复类消息要原样带回 request_id 并给出 approve。")
     parameters: dict[str, Any] = {
         "type": "object",
         "properties": {
-            "name": {"type": "string", "description": "启动 Agent 时给的 name"},
-            "message": {"type": "string", "description": "新的任务或补充说明"},
+            "name": {"type": "string",
+                     "description": "收件人：后台 Agent 的 name，或 Team 成员名 / lead / *"},
+            "message": {"type": "string",
+                        "description": "消息正文（新任务、补充说明、计划、修改意见……）"},
+            "type": {"type": "string", "description": "可选：Team 消息类型，默认 text"},
+            "request_id": {"type": "string", "description": "可选：回复结构化请求时原样带回"},
+            "approve": {"type": "boolean", "description": "可选：批准 true / 驳回 false"},
         },
         "required": ["name", "message"],
     }
     key_param = "name"
 
+    def __init__(self, manager: TaskManager, router: Any = None) -> None:
+        super().__init__(manager)
+        self.router = router  # ch15: the TeamManager (routes(caller, to) / send(...))
+
     async def run(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
         message = str(args["message"]).strip()
         if not message:
             return ToolResult.error("message 不能为空")
+        to = str(args["name"]).strip()
+        router = self.router
+        if router is not None and router.routes(ctx.agent, to):
+            return await self._team(router, to, message, args, ctx)
+        if getattr(ctx.agent, "team", None) is not None or str(args.get("type") or "text") \
+                != "text":
+            return ToolResult.error(f"没有名为 {to} 的 Team 成员")
         try:
             task = self.manager.send_message(str(args["name"]), message)
         except TaskError as e:
@@ -113,7 +133,22 @@ class SendMessageTool(_TaskTool):
         return ToolResult(_dump({"task_id": task.id, "status": "resumed"}),
                           summary=f"{task.id} 继续运行")
 
+    @staticmethod
+    async def _team(router: Any, to: str, message: str, args: dict[str, Any],
+                    ctx: ToolContext) -> ToolResult:
+        from mycoder.team.model import TeamError
 
-def task_tools(manager: TaskManager) -> list[Tool]:
+        approve = args.get("approve")
+        try:
+            result = await router.send(ctx.agent, to, message, str(args.get("type") or "text"),
+                                       str(args.get("request_id") or "").strip(),
+                                       approve if isinstance(approve, bool) else None)
+        except TeamError as e:
+            return ToolResult.error(str(e))
+        n = len(result["delivered_to"])
+        return ToolResult(_dump(result), summary=f"已送达 {n} 人")
+
+
+def task_tools(manager: TaskManager, router: Any = None) -> list[Tool]:
     return [TaskListTool(manager), TaskGetTool(manager), TaskStopTool(manager),
-            SendMessageTool(manager)]
+            SendMessageTool(manager, router)]

@@ -99,6 +99,7 @@ MEMORY_BUFFER_TURNS = 5  # ...looking at (at most) the turns since the last upda
 SKILL_BLOCKED = "当前激活的 Skill 未开放工具 {name}，本次调用未执行。可用工具：{tools}"
 NOTIFY_DETAIL_MAX = 200  # characters of an error summary in a Notification payload
 SUBAGENT_LABEL = "[来自 SubAgent {label}] "  # prefix of a sub-agent's approval (ch13 F12)
+TOOL_HIDDEN = "工具 {name} 当前不可用，本次调用未执行。"  # ch15: hidden by tool_filter
 # Why a fork Skill left no result (ch11 F12).
 FORK_REASONS = {
     StopReason.COMPLETED: "子对话没有输出",
@@ -167,7 +168,9 @@ class Agent:
                  max_turns: int = 0, label: str = "", is_fork: bool = False,
                  dont_ask: bool = False,
                  tool_guard: frozenset[str] | None = None,
-                 isolation: Any = None) -> None:
+                 isolation: Any = None,
+                 tool_filter: Callable[[str], bool] | None = None,
+                 extra_prompt: str = "") -> None:
         self.provider = provider
         self.registry = registry
         self.ctx = ctx
@@ -199,6 +202,12 @@ class Agent:
         self._inflight: list[ChatMessage] = []  # this turn's uncommitted messages
         # ch14: the Worktree lease of an isolated sub-agent (agent.worktree_run).
         self.isolation = isolation
+        # ch15: which tools are offered right now (None = all; checked per request and
+        # enforced again before a call runs), text appended to the stable prompt (the
+        # Coordinator discipline), and a teammate's binding (mycoder.team.member).
+        self.tool_filter = tool_filter
+        self.extra_prompt = extra_prompt
+        self.team: Any = None
 
     @property
     def is_subagent(self) -> bool:
@@ -219,7 +228,8 @@ class Agent:
                     dont_ask: bool = False, is_fork: bool = False,
                     tool_guard: frozenset[str] | None = None, cwd: Path | None = None,
                     permissions: PermissionEngine | None = None,
-                    isolation: Any = None) -> Agent:
+                    isolation: Any = None,
+                    conversation: Conversation | None = None) -> Agent:
         """A sub-agent sharing this agent's infrastructure (provider, permission engine,
         hooks, Skill catalog, tools) with its own conversation and runtime (ch13 F10).
         Used by the Agent tool and by fork Skills (F31). ch14: an isolated child gets its
@@ -230,7 +240,8 @@ class Agent:
         ctx = self.ctx if cwd is None else dataclasses.replace(self.ctx, cwd=cwd)
         return Agent(
             provider or self.provider, registry, ctx, system=system,
-            permissions=permissions or self.permissions, conversation=Conversation(history),
+            permissions=permissions or self.permissions,
+            conversation=conversation if conversation is not None else Conversation(history),
             runtime=runtime, memory=None, instructions=self.instructions,
             catalog=self.catalog, skills_text=self.skills_text, hooks=self.hooks,
             clock=self._clock, max_turns=max_turns, label=label, is_fork=is_fork,
@@ -420,6 +431,8 @@ class Agent:
         memory = self.memory.render_index() if self.memory is not None else ""
         stable = build_system_prompt(instructions=self.instructions, memory=memory,
                                      skills=self.skills_text)
+        if self.extra_prompt:
+            stable = f"{stable}\n\n{self.extra_prompt}"
         self.system = dataclasses.replace(self.system, stable=stable)
 
     def _system(self) -> SystemPrompt:
@@ -433,8 +446,10 @@ class Agent:
 
     def _tools(self, mode: Mode) -> list[ToolSpec]:
         """Tools offered now: the mode filter, narrowed by the active whitelists (F15)."""
-        return self.registry.specs(read_only=mode is Mode.PLAN, allowed=self.allowed_tools(),
-                                   always=SYSTEM_TOOLS)
+        specs = self.registry.specs(read_only=mode is Mode.PLAN, allowed=self.allowed_tools(),
+                                    always=SYSTEM_TOOLS)
+        visible = self.tool_filter
+        return specs if visible is None else [s for s in specs if visible(s.name)]
 
     def start_fork(self, skill: Skill, args: str = "", mode: Mode = Mode.DEFAULT,
                    provider: Provider | None = None) -> Turn:
@@ -824,6 +839,10 @@ class Agent:
     def _prepare(self, call: ToolCall, mode: Mode) -> PreparedCall:
         prepared = self.registry.prepare(call)
         tool = prepared.tool
+        if self.tool_filter is not None and prepared.error is None and tool is not None \
+                and not self.tool_filter(call.name):
+            blocked = ToolResult.error(TOOL_HIDDEN.format(name=call.name))
+            return dataclasses.replace(prepared, error=blocked)
         if mode is Mode.PLAN and prepared.error is None and tool is not None \
                 and not tool.read_only:
             # The model may still name a write tool it saw earlier; never run it.

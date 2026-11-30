@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import inspect
 import logging
 import secrets
 import time
@@ -15,6 +16,7 @@ from typing import Any
 from mycoder.agent.events import AgentEvent, ApprovalRequested, ToolStarted, UsageReport
 from mycoder.agent.subagent import MaxTurnsReached, SubAgentFailed
 from mycoder.permission import Choice, Mode
+from mycoder.task.names import AgentNameRegistry
 
 log = logging.getLogger("mycoder.task")
 
@@ -99,6 +101,7 @@ class BackgroundTask:
     start_time: float = field(default_factory=time.monotonic)
     end_time: float = 0.0
     handle: asyncio.Task[str] | None = None
+    team: str = ""  # ch15: the team (sanitized name) of a teammate task
 
     @property
     def tool_count(self) -> int:
@@ -120,12 +123,14 @@ class BackgroundTask:
 class TaskManager:
     def __init__(self, *, on_done: Callable[[BackgroundTask], None] | None = None,
                  on_approval: Callable[[ApprovalRequested, BackgroundTask], None]
-                 | None = None) -> None:
+                 | None = None, names: AgentNameRegistry | None = None) -> None:
         self.on_done = on_done
         self.on_approval = on_approval
         self._tasks: dict[str, BackgroundTask] = {}
-        self._by_name: dict[str, str] = {}  # name -> id; a later launch takes the name
+        # name -> id; a later launch takes the name (ch15: shared with team members)
+        self.names = names if names is not None else AgentNameRegistry()
         self._watchers: set[asyncio.Task[None]] = set()
+        self._listeners: list[Callable[[BackgroundTask], Any]] = []
 
     # ---- queries ----
 
@@ -136,7 +141,7 @@ class TaskManager:
         return sorted(self._tasks.values(), key=lambda t: t.start_time)
 
     def find(self, name: str) -> BackgroundTask | None:
-        task_id = self._by_name.get(name.strip())
+        task_id = self.names.resolve(name)
         return self._tasks.get(task_id) if task_id is not None else None
 
     @property
@@ -152,21 +157,31 @@ class TaskManager:
                 return task_id
 
     def _register(self, agent: Any, sink: EventSink, mode: Mode, name: str,
-                  description: str, start_time: float | None) -> BackgroundTask:
-        task = BackgroundTask(self._new_id(), name.strip(), description, agent, mode, sink)
+                  description: str, start_time: float | None,
+                  task_id: str | None = None, team: str = "") -> BackgroundTask:
+        if task_id is not None and task_id in self._tasks:
+            raise TaskError(f"任务 id 已存在：{task_id}")
+        task = BackgroundTask(task_id or self._new_id(), name.strip(), description, agent,
+                              mode, sink, team=team)
         if start_time is not None:
             task.start_time = start_time
         self._tasks[task.id] = task
         if task.name:
-            self._by_name[task.name] = task.id
+            self.names.register(task.name, task.id)
         sink.to_background(lambda event: self._approval(event, task))
         return task
 
+    def add_listener(self, listener: Callable[[BackgroundTask], Any]) -> None:
+        """ch15: called after ``on_done`` for every finished task; a coroutine result runs
+        as a tracked task. Failures are logged."""
+        self._listeners.append(listener)
+
     def launch(self, agent: Any, task_text: str, *, mode: Mode = Mode.DEFAULT,
-               name: str = "", description: str = "") -> BackgroundTask:
+               name: str = "", description: str = "", task_id: str | None = None,
+               team: str = "") -> BackgroundTask:
         """Start ``agent.run_to_completion(task_text)`` in the background (F16-1)."""
         sink = EventSink()
-        task = self._register(agent, sink, mode, name, description, None)
+        task = self._register(agent, sink, mode, name, description, None, task_id, team)
         task.handle = asyncio.create_task(agent.run_to_completion(task_text, mode, sink))
         self._watch(task)
         log.info("task %s launched (%s)", task.id, agent.label)
@@ -221,6 +236,13 @@ class TaskManager:
                 self.on_done(task)
             except Exception:
                 log.exception("task done callback failed")
+        for listener in list(self._listeners):
+            try:
+                result = listener(task)
+                if inspect.isawaitable(result):
+                    await result
+            except Exception:
+                log.exception("task listener failed")
 
     # ---- control ----
 
@@ -243,6 +265,16 @@ class TaskManager:
         if task.status is not TaskStatus.COMPLETED:
             raise TaskError(f"后台 Agent {name}（{task.id}）已{_STATUS_TEXT[task.status]}，"
                             "不能继续")
+        self.resume(task, message)
+        log.info("task %s resumed by SendMessage", task.id)
+        return task
+
+    def resume(self, task: BackgroundTask, message: str, mode: Mode | None = None) -> None:
+        """Run a finished task's agent again on ``message`` (its conversation is kept)."""
+        if task.status is TaskStatus.RUNNING:
+            raise TaskError(f"任务 {task.id} 仍在运行")
+        if mode is not None:
+            task.mode = mode
         task.status = TaskStatus.RUNNING
         task.result = ""
         task.error = ""
@@ -250,8 +282,6 @@ class TaskManager:
         task.handle = asyncio.create_task(
             task.agent.run_to_completion(message, task.mode, task.sink))
         self._watch(task)
-        log.info("task %s resumed by SendMessage", task.id)
-        return task
 
     async def shutdown(self, timeout: float = SHUTDOWN_WAIT) -> None:
         """On exit: cancel every running task (no persistence, F19)."""

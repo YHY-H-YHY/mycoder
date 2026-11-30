@@ -48,8 +48,10 @@ async def test_tools_registered(fake_protocol, tmp_path):
     async with app.run_test(size=SIZE) as pilot:
         await pilot.pause()
         names = app.agent.registry.names()
-        assert names[-6:] == ["Agent", "TaskList", "TaskGet", "TaskStop", "SendMessage",
-                              "load_skill"]
+        assert names[-12:] == ["Agent", "TaskList", "TaskGet", "TaskStop", "SendMessage",
+                               "TeamCreate", "TeamDelete", "TeamTaskCreate", "TeamTaskGet",
+                               "TeamTaskList", "TeamTaskUpdate", "load_skill"]
+        assert app.team_manager is not None
         assert app.tasks is not None
 
 

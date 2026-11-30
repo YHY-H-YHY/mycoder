@@ -53,6 +53,8 @@ TICK = 0.25  # how often the foreground wait re-checks the timer and the Esc fla
 UNKNOWN_TYPE = "未知 subagent_type：{name}。可用：{names}"
 BG_DISABLED_FORK = "后台已禁用（enable_subagent_background: false），无法 Fork"
 NO_PARENT = "Agent 工具只能在 Agent 循环中调用"
+TEAMMATE_NO_SPAWN = "队员不能再派生队员或子 Agent"
+NO_TEAMS = "当前没有启用 Team 功能"
 MAX_TURNS_NOTE = "\n\n（子 Agent 达到最大轮次 {turns}，结果可能不完整）"
 STATUS_MESSAGES = {
     "async_launched": "子 Agent 已在后台启动，完成后你会收到 <task-notification>。",
@@ -76,6 +78,9 @@ def build_description(catalog: AgentCatalog) -> str:
         "<task-notification>。可用 TaskList / TaskGet / TaskStop 查看和停止后台任务，"
         "用 SendMessage 给起了 name 的后台 Agent 续派任务。\n"
         "- 一次回复里发起多个 Agent 调用可以并行执行。\n"
+        "- team_name：把它派生为该 Team 的长期队员（此时 name 必填，是队员名）。队员在自己的 "
+        "Worktree 里工作，每段工作结束你会收到 <team-update>，用 SendMessage 继续派活；"
+        "plan_mode_required=true 时队员先提交计划，等你用 plan_approval_response 批准。\n"
         "可用的 subagent_type：\n" + catalog.describe()
     )
 
@@ -109,6 +114,10 @@ class AgentTool(Tool):
                       "description": "可选：inherit、已配置的供应商名，或当前供应商下的模型名"},
             "run_in_background": {"type": "boolean", "description": "true 时在后台运行"},
             "name": {"type": "string", "description": "可选：给子 Agent 起名，供 SendMessage 使用"},
+            "team_name": {"type": "string",
+                          "description": "可选：派生为该 Team 的队员（name 必填）"},
+            "plan_mode_required": {"type": "boolean",
+                                   "description": "可选：队员须先提交计划、经 Lead 批准后再动手"},
         },
         "required": ["prompt", "description"],
     }
@@ -122,7 +131,8 @@ class AgentTool(Tool):
                  auto_background: float = AUTO_BACKGROUND_SECONDS,
                  clock: Callable[[], float] = time.monotonic,
                  worktrees: WorktreeManager | None = None,
-                 environment_for: Callable[[Path], str] | None = None) -> None:
+                 environment_for: Callable[[Path], str] | None = None,
+                 teams: Any = None) -> None:
         self.catalog = catalog
         self.manager = manager
         self.background_enabled = background_enabled
@@ -131,6 +141,7 @@ class AgentTool(Tool):
         self._clock = clock
         self.worktrees = worktrees  # ch14: None outside a git repository root
         self.environment_for = environment_for  # a directory's environment section
+        self.teams = teams  # ch15: the TeamManager (None = no team branch)
         self.description = build_description(catalog)
 
     def _provider(self, model: str) -> Provider | None:
@@ -161,6 +172,8 @@ class AgentTool(Tool):
             return ToolResult.error(FORK_NESTED)
         if parent.is_subagent:
             return ToolResult.error(SUB_NESTED)
+        if str(args.get("team_name") or "").strip():  # ch15 F14-F16
+            return await self._team(parent, args)
 
         kind = str(args.get("subagent_type") or "").strip()
         if kind:
@@ -229,6 +242,20 @@ class AgentTool(Tool):
                               summary=f"已在后台启动 {task.id}")
         return await self._foreground(parent, child, task_text, mode, name, description,
                                       ctx.emit)
+
+    async def _team(self, parent: Any, args: dict[str, Any]) -> ToolResult:
+        from mycoder.team.model import TeamError
+
+        if getattr(parent, "team", None) is not None:
+            return ToolResult.error(TEAMMATE_NO_SPAWN)
+        if self.teams is None:
+            return ToolResult.error(NO_TEAMS)
+        try:
+            text = await self.teams.spawn_teammate(parent, args)
+        except TeamError as e:
+            return ToolResult.error(str(e))
+        name = str(args.get("name") or "").strip()
+        return ToolResult(text, summary=f"队员 {name} 已启动")
 
     async def _foreground(self, parent: Any, child: Any, task_text: str, mode: Mode,
                           name: str, description: str, emit: Any) -> ToolResult:
