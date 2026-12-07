@@ -1,5 +1,7 @@
 """ch14 in the app: /worktree, the main agent entering and leaving, restore, sweep."""
 
+import asyncio
+import contextlib
 import json
 import os
 import time
@@ -126,6 +128,10 @@ async def test_sweep_at_startup(fake_protocol, tmp_path):
         await wait_for(pilot, lambda: not stale.path.exists())
         sweep = app._sweep
         assert sweep is not None and not sweep.done()
+    # unmount only requests cancel(); if the sweep was awaiting a git subprocess it is
+    # still "cancelling" here, so let it finish before checking
+    with contextlib.suppress(asyncio.CancelledError):
+        await asyncio.wait_for(sweep, 10)
     assert sweep.cancelled() or sweep.done()
 
 
