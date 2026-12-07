@@ -71,6 +71,17 @@ def test_validation_errors_are_distinct():
     assert len(set(texts[:5])) == 5
 
 
+def test_union_type_list_is_accepted():
+    # real MCP servers (e.g. sequential-thinking) declare "type": ["boolean", "string"]
+    reg = registry(FakeTool.make("t", props={"flag": {"type": ["boolean", "string"]},
+                                             "n": {"type": ["integer", "null"]}}))
+    assert reg.prepare(call("t", '{"flag": true}')).error is None
+    assert reg.prepare(call("t", '{"flag": "false"}')).error is None
+    assert reg.prepare(call("t", '{"n": 3}')).error is None
+    bad = reg.prepare(call("t", '{"flag": 1}')).error
+    assert bad is not None and "参数 flag 应为布尔值或字符串" in bad.content
+
+
 def test_valid_call_prepared():
     reg = registry(FakeTool.make("t", display="Tee", required=("path",)))
     p = reg.prepare(call("t", '{"path": "src/a\\nb.py"}'))

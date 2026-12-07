@@ -116,14 +116,22 @@ def _validate(args: dict[str, Any], schema: dict[str, Any]) -> str | None:
             continue
         expected = prop.get("type")
         value = args[name]
-        ok = {
-            "string": isinstance(value, str),
-            "integer": isinstance(value, int) and not isinstance(value, bool),
-            "boolean": isinstance(value, bool),
-        }.get(expected, True)
-        if not ok:
-            return f"参数 {name} 应为{_JSON_TYPES.get(expected, expected)}"
+        # JSON Schema allows a list of types (e.g. ["boolean", "string"]): any match is ok
+        options = expected if isinstance(expected, list) else [expected]
+        if not any(_type_ok(value, t) for t in options):
+            shown = "或".join(_JSON_TYPES.get(t, str(t)) for t in options)
+            return f"参数 {name} 应为{shown}"
     return None
+
+
+def _type_ok(value: Any, expected: Any) -> bool:
+    if not isinstance(expected, str):
+        return True
+    return {
+        "string": isinstance(value, str),
+        "integer": isinstance(value, int) and not isinstance(value, bool),
+        "boolean": isinstance(value, bool),
+    }.get(expected, True)
 
 
 def _guess_key_arg(raw: str, key: str) -> str:
