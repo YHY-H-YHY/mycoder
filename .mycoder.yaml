@@ -1,0 +1,27 @@
+# 项目级 MCP server 配置（ch07）。工具在 mycoder 里叫 mcp__<server>__<tool>。
+# 都是官方参考实现，不需要账号或密钥：
+#   time     时间与时区换算（Python，uvx）
+#   fetch    抓取网页并转成 Markdown（Python，uvx，需要联网）
+#   git      查看和操作 git 仓库（Python，uvx；调用时传 repo_path）
+#   thinking 分步思考（Node，npx）
+# 第一次启动时 uvx / npx 会下载包，之后走本地缓存。
+mcp_servers:
+  time:
+    type: stdio
+    command: uvx
+    args: ["mcp-server-time", "--local-timezone", "Asia/Shanghai"]
+
+  fetch:
+    type: stdio
+    command: uvx
+    args: ["mcp-server-fetch"]
+
+  git:
+    type: stdio
+    command: uvx
+    args: ["mcp-server-git"]
+
+  thinking:
+    type: stdio
+    command: npx
+    args: ["-y", "@modelcontextprotocol/server-sequential-thinking"]
